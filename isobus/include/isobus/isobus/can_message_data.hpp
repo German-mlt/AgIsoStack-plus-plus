@@ -41,6 +41,14 @@ namespace isobus
 		/// @param[in] self A pointer to this object.
 		/// @return A copy of the data if it isn't owned by this class, otherwise a moved pointer.
 		virtual std::unique_ptr<CANMessageData> copy_if_not_owned(std::unique_ptr<CANMessageData> self) const = 0;
+
+		/// @brief Whether producing the data failed (a data callback returned false).
+		/// A transport session must abort instead of transmitting such data.
+		/// @return True if some of the data could not be produced
+		virtual bool failed() const
+		{
+			return false;
+		}
 	};
 
 	/// @brief A class that represents data of a CAN message by holding a vector of bytes.
@@ -143,6 +151,10 @@ namespace isobus
 		/// @return A copy of the data if it isn't owned by this class, otherwise it returns itself.
 		std::unique_ptr<CANMessageData> copy_if_not_owned(std::unique_ptr<CANMessageData> self) const override;
 
+		/// @brief Whether the callback failed to produce a chunk of the data.
+		/// @return True once any callback call returned false
+		bool failed() const override;
+
 	private:
 		std::size_t totalSize; ///< The total size of the data.
 		DataChunkCallback callback; ///< The callback function to be called for each data chunk.
@@ -151,6 +163,7 @@ namespace isobus
 		std::size_t bufferSize; ///< The size of the buffer.
 		std::size_t dataOffset = 0; ///< The offset of the data in the buffer.
 		bool initialized = false; ///< Whether the buffer has been initialized.
+		bool callbackFailed = false; ///< Whether a callback call returned false (the buffer holds stale data).
 	};
 } // namespace isobus
 

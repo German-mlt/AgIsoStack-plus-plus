@@ -720,6 +720,11 @@ namespace isobus
 					buffer[1 + j] = 0xFF;
 				}
 			}
+			if (session->get_data().failed())
+			{
+				// The data source could not produce this packet: the caller aborts the session.
+				break;
+			}
 
 			if (sendCANFrameCallback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolDataTransfer),
 			                         CANDataSpan(buffer.data(), buffer.size()),
@@ -816,6 +821,10 @@ namespace isobus
 				else
 				{
 					send_data_transfer_packets(session);
+					if (session->get_data().failed())
+					{
+						abort_session(session, ConnectionAbortReason::AnyOtherError);
+					}
 				}
 			}
 			break;

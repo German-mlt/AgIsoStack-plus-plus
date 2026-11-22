@@ -108,9 +108,18 @@ namespace isobus
 		{
 			initialized = true;
 			dataOffset = index;
-			callback(0, dataOffset, std::min(totalSize - dataOffset, bufferSize), buffer.data(), parentPointer);
+			// The buffer would otherwise keep the previous chunk: never send it as this one.
+			if (!callback(0, dataOffset, std::min(totalSize - dataOffset, bufferSize), buffer.data(), parentPointer))
+			{
+				callbackFailed = true;
+			}
 		}
 		return buffer[index - dataOffset];
+	}
+
+	bool CANMessageDataCallback::failed() const
+	{
+		return callbackFailed;
 	}
 
 	std::unique_ptr<CANMessageData> CANMessageDataCallback::copy_if_not_owned(std::unique_ptr<CANMessageData> self) const
