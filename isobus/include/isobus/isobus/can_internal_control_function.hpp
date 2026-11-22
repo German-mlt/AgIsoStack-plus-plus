@@ -41,7 +41,8 @@ namespace isobus
 			SendArbitraryAddressClaim, ///< Claiming an arbitrary (not our preferred) address as our own
 			SendReclaimAddressOnRequest, ///< An ECU requested address claim, inform the bus of our current address
 			UnableToClaim, ///< Unable to claim an address
-			AddressClaimingComplete ///< Address claiming is complete and we have an address
+			AddressClaimingComplete, ///< Address claiming is complete and we have an address
+			WaitForArbitraryClaimRetry ///< An arbitrary claim could not be sent (bus error), retry after the RTxD
 		};
 
 		/// @brief The constructor of an internal control function.

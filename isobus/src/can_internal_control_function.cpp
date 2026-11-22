@@ -216,13 +216,38 @@ namespace isobus
 			}
 			break;
 
+			case State::WaitForArbitraryClaimRetry:
+			{
+				if (SystemTiming::time_expired_ms(stateChangeTimestamp_ms, randomClaimDelay_ms))
+				{
+					set_current_state(State::SendArbitraryAddressClaim);
+				}
+			}
+			break;
+
 			case State::SendArbitraryAddressClaim:
 			{
 				const std::uint8_t endAddress = get_end_arbitration_address_for_industry_group(static_cast<NAME::IndustryGroup>(get_NAME().get_industry_group()));
 
+				// ISO 11783-5 4.5.4: a network error while sending the claim reschedules it
+				// after an RTxD. A failed send (bus-off, full TX queue) is not an occupied
+				// address: only an address held by another CF is skipped, and the CF is
+				// unable to claim (4.5.5, until power is cycled) only when none is free.
+				bool freeAddressFound = false;
+				bool sendFailed = false;
 				for (std::uint8_t i = ARBITRATION_STARTING_ADDRESS; i <= endAddress; i++)
 				{
-					if ((nullptr == CANNetworkManager::CANNetwork.get_control_function(get_can_port(), i)) && (send_address_claim(i)))
+					if (nullptr != CANNetworkManager::CANNetwork.get_control_function(get_can_port(), i))
+					{
+						continue;
+					}
+					freeAddressFound = true;
+					if (!send_address_claim(i))
+					{
+						sendFailed = true;
+						break;
+					}
+					else
 					{
 						hasClaimedAddress = true;
 
@@ -246,7 +271,12 @@ namespace isobus
 					}
 				}
 
-				if (!hasClaimedAddress)
+				if (sendFailed)
+				{
+					// Retry the arbitrary claim once the RTxD expires.
+					set_current_state(State::WaitForArbitraryClaimRetry);
+				}
+				else if (!hasClaimedAddress && !freeAddressFound)
 				{
 					LOG_CRITICAL("[AC]: Internal control function %016llx failed to claim an address on channel %u",
 					             get_NAME().get_full_name(),
