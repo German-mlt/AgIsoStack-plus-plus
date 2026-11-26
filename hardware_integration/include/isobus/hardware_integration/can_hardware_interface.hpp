@@ -113,6 +113,15 @@ namespace isobus
 		/// @returns The interval between update calls in milliseconds
 		static std::uint32_t get_periodic_update_interval();
 
+#if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
+		/// @brief Mapeador (revisión 26/11, R2): toma el mismo lock que el hilo de
+		/// actualización mientras procesa la pila, para que otro hilo (la pantalla)
+		/// no toque los servidores VT y TC a la vez. En el propio hilo de
+		/// actualización devuelve un lock vacío: ese hilo ya lo tiene.
+		/// @returns El lock tomado, o vacío en el hilo de actualización
+		static std::unique_lock<Mutex> lock_update_from_other_thread();
+#endif
+
 	private:
 		/// @brief Stores the data for a single CAN channel
 		class CANHardware
@@ -184,6 +193,7 @@ namespace isobus
 
 		static std::unique_ptr<std::thread> updateThread; ///< The main thread
 		static std::condition_variable updateThreadWakeupCondition; ///< A condition variable to allow for signaling the `updateThread` to wakeup
+		static std::atomic<std::thread::id> updateThreadId; ///< Mapeador (R2): el hilo que corre update_thread_function
 #endif
 		static std::uint32_t lastUpdateTimestamp; ///< The last time the network manager was updated
 		static std::uint32_t periodicUpdateInterval; ///< The period between calls to the network manager update function in milliseconds

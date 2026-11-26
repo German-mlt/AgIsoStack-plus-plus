@@ -20,6 +20,7 @@ namespace isobus
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
 	std::unique_ptr<std::thread> CANHardwareInterface::updateThread;
 	std::condition_variable CANHardwareInterface::updateThreadWakeupCondition;
+	std::atomic<std::thread::id> CANHardwareInterface::updateThreadId;
 #endif
 	std::uint32_t CANHardwareInterface::periodicUpdateInterval = PERIODIC_UPDATE_INTERVAL;
 	std::uint32_t CANHardwareInterface::lastUpdateTimestamp;
@@ -419,6 +420,7 @@ namespace isobus
 		std::unique_lock<std::mutex> hardwareLock(hardwareChannelsMutex);
 		// Wait until everything is running
 		hardwareLock.unlock();
+		updateThreadId = std::this_thread::get_id();
 
 		while (started)
 		{
@@ -426,6 +428,14 @@ namespace isobus
 			updateThreadWakeupCondition.wait_for(threadLock, std::chrono::milliseconds(periodicUpdateInterval)); // Update with at least the periodic interval
 			update();
 		}
+		updateThreadId = std::thread::id();
+	}
+
+	std::unique_lock<Mutex> CANHardwareInterface::lock_update_from_other_thread()
+	{
+		if (std::this_thread::get_id() == updateThreadId.load())
+			return {};
+		return std::unique_lock<Mutex>(updateMutex);
 	}
 
 	void CANHardwareInterface::start_threads()
