@@ -3,10 +3,15 @@
 #include "isobus/hardware_integration/can_hardware_interface.hpp"
 #include "isobus/hardware_integration/virtual_can_plugin.hpp"
 #include "isobus/utility/system_timing.hpp"
+#include "isobus/utility/time_source.hpp"
 
+#include <atomic>
 #include <chrono>
+#include <cstring>
 #include <future>
+#include <mutex>
 #include <thread>
+#include <vector>
 
 using namespace isobus;
 
@@ -261,4 +266,198 @@ TEST(HARDWARE_INTERFACE_TESTS, VerifyStartedFlagBehaviorInNonThreadingMode)
 
 	// Clean up
 	CANHardwareInterface::stop();
+}
+
+namespace
+{
+	// Driver de prueba: simula un bus sin otros nodos (no acepta tramas) hasta que se
+	// habilita el envío. Guarda los identificadores que salieron, en orden.
+	class BlockedBusPlugin : public CANHardwarePlugin
+	{
+	public:
+		std::string get_name() const override
+		{
+			return "BlockedBus";
+		}
+
+		bool get_is_valid() const override
+		{
+			return true;
+		}
+
+		void close() override
+		{
+		}
+
+		void open() override
+		{
+		}
+
+		bool read_frame(CANMessageFrame &) override
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			return false;
+		}
+
+		bool write_frame(const CANMessageFrame &frame) override
+		{
+			if (!acceptFrames)
+			{
+				return false;
+			}
+			std::lock_guard<std::mutex> lock(writtenMutex);
+			written.push_back(frame.identifier);
+			return true;
+		}
+
+		std::vector<std::uint32_t> get_written()
+		{
+			std::lock_guard<std::mutex> lock(writtenMutex);
+			return written;
+		}
+
+		std::atomic_bool acceptFrames = { false };
+
+	private:
+		std::mutex writtenMutex;
+		std::vector<std::uint32_t> written;
+	};
+
+	// Reloj falso seguro entre hilos: el hilo de actualización lo lee mientras la prueba lo avanza.
+	class AtomicTimeSource : public TimeSource
+	{
+	public:
+		std::uint32_t get_current_time_ms() const override
+		{
+			return static_cast<std::uint32_t>(nowUs.load() / 1000U);
+		}
+
+		std::uint64_t get_current_time_us() const override
+		{
+			return nowUs.load();
+		}
+
+		void advance_ms(std::uint32_t ms)
+		{
+			nowUs += static_cast<std::uint64_t>(ms) * 1000U;
+		}
+
+	private:
+		std::atomic<std::uint64_t> nowUs = { 10000000 };
+	};
+
+	// Instala el reloj falso y un canal con el driver de prueba; deja todo como estaba al salir.
+	class BlockedBusScope
+	{
+	public:
+		explicit BlockedBusScope(std::size_t queueCapacity = 40) :
+		  device(std::make_shared<BlockedBusPlugin>())
+		{
+			SystemTiming::override_time_source(&timeSource);
+			CANHardwareInterface::set_number_of_can_channels(0);
+			CANHardwareInterface::set_number_of_can_channels(1, queueCapacity);
+			CANHardwareInterface::assign_can_channel_frame_handler(0, device);
+			CANHardwareInterface::start();
+		}
+
+		~BlockedBusScope()
+		{
+			CANHardwareInterface::stop();
+			CANHardwareInterface::set_number_of_can_channels(0);
+			CANHardwareInterface::set_number_of_can_channels(1);
+			SystemTiming::override_time_source(nullptr);
+		}
+
+		AtomicTimeSource timeSource;
+		std::shared_ptr<BlockedBusPlugin> device;
+	};
+
+	bool send_frame(std::uint32_t identifier)
+	{
+		CANMessageFrame frame;
+		memset(&frame, 0, sizeof(CANMessageFrame));
+		frame.identifier = identifier;
+		frame.isExtendedFrame = true;
+		frame.dataLength = 1;
+		frame.channel = 0;
+		return isobus::send_can_message_frame_to_hardware(frame);
+	}
+
+	bool wait_for_written(BlockedBusPlugin &device, std::size_t count)
+	{
+		for (int i = 0; i < 2000; i++)
+		{
+			if (device.get_written().size() >= count)
+			{
+				return true;
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		return false;
+	}
+
+	// Deja correr varias actualizaciones (una cada 4 ms como máximo).
+	void let_update_thread_run()
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	}
+}
+
+TEST(HARDWARE_INTERFACE_TESTS, FrameBlockedLessThanMaxAgeIsNotLost)
+{
+	// Funcionamiento normal: si el bus no acepta tramas por menos de un segundo, no se pierde nada.
+	BlockedBusScope scope;
+
+	EXPECT_TRUE(send_frame(1));
+	EXPECT_TRUE(send_frame(2));
+	EXPECT_TRUE(send_frame(3));
+
+	scope.timeSource.advance_ms(999);
+	let_update_thread_run();
+	EXPECT_TRUE(scope.device->get_written().empty());
+
+	scope.device->acceptFrames = true;
+	EXPECT_TRUE(wait_for_written(*scope.device, 3));
+	EXPECT_EQ(scope.device->get_written(), (std::vector<std::uint32_t>{ 1, 2, 3 }));
+}
+
+TEST(HARDWARE_INTERFACE_TESTS, FrameBlockedForMaxAgeIsDiscarded)
+{
+	// Sin otros nodos: lo que no sale en un segundo se descarta y lo nuevo sale apenas vuelve el bus.
+	BlockedBusScope scope;
+
+	EXPECT_TRUE(send_frame(1));
+	EXPECT_TRUE(send_frame(2));
+
+	scope.timeSource.advance_ms(1000);
+	let_update_thread_run();
+
+	scope.device->acceptFrames = true;
+	EXPECT_TRUE(send_frame(3));
+	EXPECT_TRUE(wait_for_written(*scope.device, 1));
+	let_update_thread_run();
+	EXPECT_EQ(scope.device->get_written(), (std::vector<std::uint32_t>{ 3 }));
+}
+
+TEST(HARDWARE_INTERFACE_TESTS, TransmitQueueDoesNotStayFullWhileBusIsBlocked)
+{
+	// Sin otros nodos la cola se llena; al vencer las tramas viejas vuelve a aceptar nuevas.
+	constexpr std::size_t QUEUE_CAPACITY = 5;
+	BlockedBusScope scope(QUEUE_CAPACITY);
+
+	// La cola circular guarda una trama menos que su capacidad.
+	for (std::uint32_t i = 0; i < QUEUE_CAPACITY - 1; i++)
+	{
+		EXPECT_TRUE(send_frame(i));
+	}
+	EXPECT_FALSE(send_frame(100));
+
+	scope.timeSource.advance_ms(1000);
+	let_update_thread_run();
+	EXPECT_TRUE(send_frame(101));
+
+	scope.device->acceptFrames = true;
+	EXPECT_TRUE(wait_for_written(*scope.device, 1));
+	let_update_thread_run();
+	EXPECT_EQ(scope.device->get_written(), (std::vector<std::uint32_t>{ 101 }));
 }

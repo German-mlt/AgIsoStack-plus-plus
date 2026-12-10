@@ -169,6 +169,7 @@ namespace isobus
 
 			LockFreeQueue<CANMessageFrame> messagesToBeTransmittedQueue; ///< Transmit message queue for a CAN channel
 			LockFreeQueue<CANMessageFrame> receivedMessagesQueue; ///< Receive message queue for a CAN channel
+			std::uint32_t discardedTransmitFrames = 0; ///< Tramas viejas descartadas desde el último envío exitoso (solo el hilo de actualización)
 		};
 
 		/// @brief Singleton instance of the CANHardwareInterface class
@@ -177,6 +178,12 @@ namespace isobus
 
 		/// @brief The default update interval for the CAN stack. Mostly arbitrary
 		static constexpr std::uint32_t PERIODIC_UPDATE_INTERVAL = 4;
+
+		/// @brief Antigüedad máxima de una trama que no puede salir al bus antes de descartarla.
+		/// @details Con el bus sano una trama sale en pocos ms. Solo se llega a este tiempo sin
+		/// nodos, con el cable cortado o en bus-off; un corte más corto no pierde nada. Queda por
+		/// debajo del tiempo de espera más largo de ISO 11783-3 (1250 ms).
+		static constexpr std::uint64_t MAX_TRANSMIT_FRAME_AGE_US = 1000000;
 
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
 		/// @brief Deconstructor for the CANHardwareInterface class for stopping threads

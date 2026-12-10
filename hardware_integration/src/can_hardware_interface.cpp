@@ -322,8 +322,13 @@ namespace isobus
 			return false;
 		}
 
+		// Hora de encolado (reloj monótono de la pila): update() descarta la trama si no
+		// puede salir en MAX_TRANSMIT_FRAME_AGE_US.
+		CANMessageFrame queuedFrame = frame;
+		queuedFrame.timestamp_us = SystemTiming::get_timestamp_us();
+
 		if ((channel->frameHandler->get_is_valid()) &&
-		    (channel->messagesToBeTransmittedQueue.push(frame)))
+		    (channel->messagesToBeTransmittedQueue.push(queuedFrame)))
 		{
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
 			updateThreadWakeupCondition.notify_all();
@@ -394,7 +399,9 @@ namespace isobus
 			// Stage 3 - Transmitting messages to hardware
 			{
 				LOCK_GUARD(Mutex, hardwareChannelsMutex);
-				std::for_each(hardwareChannels.begin(), hardwareChannels.end(), [](const std::unique_ptr<CANHardware> &channel) {
+				for (std::uint8_t i = 0; i < hardwareChannels.size(); i++)
+				{
+					const std::unique_ptr<CANHardware> &channel = hardwareChannels[i];
 					isobus::CANMessageFrame frame;
 					while (channel->messagesToBeTransmittedQueue.peek(frame))
 					{
@@ -403,13 +410,34 @@ namespace isobus
 							frameTransmittedEventDispatcher.invoke(frame);
 							on_transmit_can_message_frame_from_hardware(frame);
 							channel->messagesToBeTransmittedQueue.pop();
+
+							if (0 != channel->discardedTransmitFrames)
+							{
+								LOG_INFO("[HardwareInterface] Canal " + to_string(static_cast<int>(i)) + ": el bus vuelve a aceptar tramas; se descartaron " +
+								         to_string(channel->discardedTransmitFrames) + " tramas viejas.");
+								channel->discardedTransmitFrames = 0;
+							}
+						}
+						else if (SystemTiming::time_expired_us(frame.timestamp_us, MAX_TRANSMIT_FRAME_AGE_US))
+						{
+							// No pudo salir en MAX_TRANSMIT_FRAME_AGE_US (sin nodos, cable cortado, bus-off): se
+							// descarta para que la cola no quede tapada con mensajes de control viejos
+							// y lo nuevo salga apenas vuelva el bus. Se sigue con la próxima trama.
+							channel->messagesToBeTransmittedQueue.pop();
+
+							if (0 == channel->discardedTransmitFrames)
+							{
+								LOG_WARNING("[HardwareInterface] Canal " + to_string(static_cast<int>(i)) + ": se descartan tramas que no pudieron salir en " +
+								            to_string(MAX_TRANSMIT_FRAME_AGE_US / 1000) + " ms (¿bus sin otros nodos?).");
+							}
+							channel->discardedTransmitFrames++;
 						}
 						else
 						{
 							break;
 						}
 					}
-				});
+				}
 			}
 		}
 	}

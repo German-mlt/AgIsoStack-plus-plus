@@ -15,9 +15,11 @@
 #include <net/if.h>
 #include <poll.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -210,7 +212,12 @@ namespace isobus
 			txFrame.can_id |= CAN_EFF_FLAG;
 		}
 
-		if (write(fileDescriptor, &txFrame, sizeof(struct can_frame)) > 0)
+		// Sin bloquear. Sin otro nodo en el bus (nadie da ACK) o en error-passive, el controlador
+		// no puede transmitir y la cola del sistema se llena; un write() bloqueante se quedaba
+		// esperando con los mutex de la pila tomados y congelaba a quien pidiera el lock.
+		// Con la cola llena (EAGAIN/ENOBUFS) se devuelve false sin cerrar el socket: la trama
+		// queda en la cola de la pila y se reintenta en la próxima actualización.
+		if (send(fileDescriptor, &txFrame, sizeof(struct can_frame), MSG_DONTWAIT) > 0)
 		{
 			retVal = true;
 		}

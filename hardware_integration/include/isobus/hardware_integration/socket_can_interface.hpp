@@ -58,7 +58,9 @@ namespace isobus
 		/// @returns `true` if a CAN frame was read, otherwise `false`
 		bool read_frame(isobus::CANMessageFrame &canFrame) override;
 
-		/// @brief Writes a frame to the bus (synchronous)
+		/// @brief Writes a frame to the bus without blocking
+		/// @details Si la cola del sistema está llena (bus sin nodos, error-passive) devuelve
+		/// `false` al instante, sin cerrar el socket; la pila reintenta la trama.
 		/// @param[in] canFrame The frame to write to the bus
 		/// @returns `true` if the frame was written, otherwise `false`
 		bool write_frame(const isobus::CANMessageFrame &canFrame) override;
