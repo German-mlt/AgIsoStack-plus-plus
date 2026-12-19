@@ -107,6 +107,20 @@ namespace isobus
 		/// @brief Update the timestamp of the session
 		void update_timestamp();
 
+		/// @brief Keeps track of how often the same packet is asked for again
+		/// @details ISO 11783-3:2018 5.10.4.3 recommends no more than 2 requests and then an abort with reason 5.
+		/// @param[in] firstPacketNumber The packet from which the data has to be sent again
+		/// @returns true if it may be sent again, false if the limit was reached
+		bool register_retransmit_request(std::uint32_t firstPacketNumber);
+
+		/// @brief Tells that the receiver asked to wait (a CTS for 0 packets), or that it no longer does
+		/// @param[in] value If the connection is on hold
+		void set_on_hold(bool value);
+
+		/// @brief Get if the receiver asked to wait (a CTS for 0 packets)
+		/// @returns true if the connection is on hold, otherwise false
+		bool get_on_hold() const;
+
 		/// @brief Get the time that has passed since the last update of the timestamp
 		/// @return The duration in milliseconds
 		std::uint32_t get_time_since_last_update() const;
@@ -121,6 +135,11 @@ namespace isobus
 		std::unique_ptr<CANMessageData> data; ///< The data buffer for the message
 		std::shared_ptr<ControlFunction> source; ///< The source control function
 		std::shared_ptr<ControlFunction> destination; ///< The destination control function
+		static constexpr std::uint8_t MAX_RETRANSMIT_REQUESTS = 2; ///< Requests for the same packet before the connection is aborted
+		std::uint32_t retransmitPacketNumber = 0; ///< The packet that was last asked for again
+		std::uint8_t retransmitRequests = 0; ///< How often it was asked for again
+		bool onHold = false; ///< If the receiver asked to wait
+
 		std::uint32_t timestamp_ms = 0; ///< A timestamp used to track session timeouts
 
 		std::uint32_t totalMessageSize; ///< The total size of the message in bytes (the maximum size of a message is from ETP and can fit in an uint32_t)

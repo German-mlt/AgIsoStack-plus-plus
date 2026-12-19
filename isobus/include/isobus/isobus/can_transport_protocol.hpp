@@ -142,6 +142,14 @@ namespace isobus
 			/// @param[in] value The last acknowledged packet number by the receiver
 			void set_acknowledged_packet_number(std::uint8_t value);
 
+			/// @brief Continue the session from the given packet, which may be one that was already sent
+			/// @param[in] packetNumber The next packet to be sent
+			void rewind_to_packet(std::uint8_t packetNumber);
+
+			/// @brief Get the packet number of the last packet that the current CTS allows
+			/// @return The packet number of the last packet before the next CTS
+			std::uint8_t get_last_packet_number_of_cts() const;
+
 			/// @brief Get the number of packets that remain to be sent or received in this session
 			/// @return The number of packets that remain to be sent or received in this session
 			std::uint8_t get_number_of_remaining_packets() const;
