@@ -70,7 +70,9 @@ namespace isobus
 
 	void TransportProtocolManager::TransportProtocolSession::set_cts_number_of_packets(std::uint8_t value)
 	{
-		clearToSendPacketCount = value;
+		// Never more than what the message has left
+		const std::uint8_t packetsLeft = get_total_number_of_packets() - lastAcknowledgedPacketNumber;
+		clearToSendPacketCount = (value > packetsLeft) ? packetsLeft : value;
 		update_timestamp();
 	}
 
@@ -104,6 +106,18 @@ namespace isobus
 	{
 		lastAcknowledgedPacketNumber = value;
 		update_timestamp();
+	}
+
+	void TransportProtocolManager::TransportProtocolSession::rewind_to_packet(std::uint8_t packetNumber)
+	{
+		lastSequenceNumber = packetNumber - 1;
+		lastAcknowledgedPacketNumber = packetNumber - 1;
+		update_timestamp();
+	}
+
+	std::uint8_t TransportProtocolManager::TransportProtocolSession::get_last_packet_number_of_cts() const
+	{
+		return lastAcknowledgedPacketNumber + clearToSendPacketCount;
 	}
 
 	std::uint8_t TransportProtocolManager::TransportProtocolSession::get_number_of_remaining_packets() const
@@ -196,6 +210,26 @@ namespace isobus
 	                                                       std::uint8_t totalNumberOfPackets,
 	                                                       std::uint8_t clearToSendPacketMax)
 	{
+		// First what is already open, so that a repeated RTS also gets its place back when all of them are in use
+		auto oldSession = get_session(source, destination);
+		if (nullptr != oldSession)
+		{
+			if (oldSession->get_parameter_group_number() != parameterGroupNumber)
+			{
+				// The new one is refused and the open one goes on (ISO 11783-3:2018 5.10.6.1)
+				LOG_WARNING("[TP]: Rejecting Request To Send (RTS) for 0x%05X, a session for another PGN is open for this source and destination.",
+				            parameterGroupNumber);
+				send_abort(std::static_pointer_cast<InternalControlFunction>(destination), source, parameterGroupNumber, ConnectionAbortReason::AlreadyInCMSession);
+				return;
+			}
+			else
+			{
+				LOG_WARNING("[TP]: Received Request To Send (RTS) while a session already existed for this source and destination and parameterGroupNumber, overwriting for 0x%05X...",
+				            parameterGroupNumber);
+				close_session(oldSession, false);
+			}
+		}
+
 		if (get_sessions_count() >= configuration->get_max_number_transport_protocol_sessions())
 		{
 			// TODO: consider using maximum memory instead of maximum number of sessions
@@ -204,23 +238,6 @@ namespace isobus
 		}
 		else
 		{
-			auto oldSession = get_session(source, destination);
-			if (nullptr != oldSession)
-			{
-				if (oldSession->get_parameter_group_number() != parameterGroupNumber)
-				{
-					LOG_ERROR("[TP]: Received Request To Send (RTS) while a session already existed for this source and destination, aborting for 0x%05X...",
-					          parameterGroupNumber);
-					abort_session(oldSession, ConnectionAbortReason::AlreadyInCMSession);
-				}
-				else
-				{
-					LOG_WARNING("[TP]: Received Request To Send (RTS) while a session already existed for this source and destination and parameterGroupNumber, overwriting for 0x%05X...",
-					            parameterGroupNumber);
-					close_session(oldSession, false);
-				}
-			}
-
 			auto data = std::unique_ptr<CANMessageData>(new CANMessageDataVector(totalMessageSize));
 
 			if (clearToSendPacketMax > configuration->get_number_of_packets_per_cts_message())
@@ -276,28 +293,39 @@ namespace isobus
 				abort_session(session, ConnectionAbortReason::ClearToSendReceivedWhileTransferInProgress);
 				send_abort(std::static_pointer_cast<InternalControlFunction>(destination), source, parameterGroupNumber, ConnectionAbortReason::ClearToSendReceivedWhileTransferInProgress);
 			}
-			else if (nextPacketNumber > session->get_total_number_of_packets())
-			{
-				LOG_ERROR("[TP]: Received a Clear To Send (CTS) message for 0x%05X with a bad sequence number, aborting...", parameterGroupNumber);
-				abort_session(session, ConnectionAbortReason::BadSequenceNumber);
-			}
-			else if (StateMachineState::WaitForClearToSend != session->state)
+			else if ((StateMachineState::WaitForClearToSend != session->state) &&
+			         (StateMachineState::WaitForEndOfMessageAcknowledge != session->state))
 			{
 				// The session exists, but we're not in the right state to receive a CTS, so we must abort
 				LOG_WARNING("[TP]: Received a Clear To Send (CTS) message for 0x%05X, but not expecting one, aborting session.", parameterGroupNumber);
 				abort_session(session, ConnectionAbortReason::ClearToSendReceivedWhileTransferInProgress);
 			}
+			else if (0 == packetsToBeSent)
+			{
+				// They want us to wait, also after the last packet. The connection stays open while this
+				// message is repeated, and its other fields have no meaning (ISO 11783-3:2018 5.10.3.4.2).
+				session->set_on_hold(true);
+			}
+			else if ((0 == nextPacketNumber) ||
+			         (nextPacketNumber > session->get_total_number_of_packets()) ||
+			         (nextPacketNumber > (session->get_last_packet_number() + 1)))
+			{
+				LOG_ERROR("[TP]: Received a Clear To Send (CTS) message for 0x%05X with a bad sequence number, aborting...", parameterGroupNumber);
+				abort_session(session, ConnectionAbortReason::BadSequenceNumber);
+			}
+			else if ((nextPacketNumber <= session->get_last_packet_number()) && (!session->register_retransmit_request(nextPacketNumber)))
+			{
+				LOG_ERROR("[TP]: Too many requests to send the same packet of 0x%05X again, aborting...", parameterGroupNumber);
+				abort_session(session, ConnectionAbortReason::MaximumRetransmitRequestLimitReached);
+			}
 			else
 			{
-				session->set_acknowledged_packet_number(nextPacketNumber - 1);
+				// The receiver decides from which packet the data goes on, which may be one
+				// that was already sent (ISO 11783-3:2018 5.10.4.3).
+				session->set_on_hold(false);
+				session->rewind_to_packet(nextPacketNumber);
 				session->set_cts_number_of_packets(packetsToBeSent);
-
-				// If 0 was sent as the packet number, they want us to wait.
-				// Just sit here in this state until we get a non-zero packet count
-				if (0 != packetsToBeSent)
-				{
-					session->set_state(StateMachineState::SendDataTransferPackets);
-				}
+				session->set_state(StateMachineState::SendDataTransferPackets);
 			}
 		}
 		else
@@ -566,9 +594,31 @@ namespace isobus
 					close_session(session, true);
 					LOG_DEBUG("[TP]: Completed rx session for 0x%05X from %hu", session->get_parameter_group_number(), source->get_address());
 				}
-				else if (session->get_cts_number_of_packets_remaining() == 0)
+				else if ((!message.is_broadcast()) && (session->get_cts_number_of_packets_remaining() == 0))
 				{
-					send_clear_to_send(session);
+					// Through the state machine, which tries again if the CTS cannot be sent now
+					session->set_state(StateMachineState::SendClearToSend);
+					update_state_machine(session);
+				}
+			}
+			else if ((!message.is_broadcast()) && (sequenceNumber > session->get_last_sequence_number()) && (sequenceNumber <= session->get_last_packet_number_of_cts()))
+			{
+				// At least one packet was lost. What follows is of no use: once the last packet of this
+				// CTS arrives, ask to continue from the lost one (ISO 11783-3:2018 5.10.4.3).
+				session->update_timestamp();
+				if (session->get_last_packet_number_of_cts() == sequenceNumber)
+				{
+					if (session->register_retransmit_request(session->get_last_packet_number() + 1))
+					{
+						LOG_WARNING("[TP]: Asking again for lost packets of 0x%05X", session->get_parameter_group_number());
+						session->set_state(StateMachineState::SendClearToSend);
+						update_state_machine(session);
+					}
+					else
+					{
+						LOG_ERROR("[TP]: Aborting rx session for 0x%05X, the same packet was lost too often", session->get_parameter_group_number());
+						abort_session(session, ConnectionAbortReason::MaximumRetransmitRequestLimitReached);
+					}
 				}
 			}
 			else
@@ -786,10 +836,10 @@ namespace isobus
 
 			case StateMachineState::WaitForClearToSend:
 			{
-				if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
+				if (session->get_time_since_last_update() > (session->get_on_hold() ? T4_TIMEOUT_MS : T2_T3_TIMEOUT_MS))
 				{
 					LOG_ERROR("[TP]: Timeout tx session for 0x%05X (expected CTS)", session->get_parameter_group_number());
-					if (session->get_cts_number_of_packets() > 0)
+					if (session->get_on_hold() || (session->get_last_packet_number() > 0))
 					{
 						// A connection is only considered established if we've received at least one CTS before
 						// And we can only abort a connection if it's considered established
@@ -863,7 +913,7 @@ namespace isobus
 
 			case StateMachineState::WaitForEndOfMessageAcknowledge:
 			{
-				if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
+				if (session->get_time_since_last_update() > (session->get_on_hold() ? T4_TIMEOUT_MS : T2_T3_TIMEOUT_MS))
 				{
 					LOG_ERROR("[TP]: Timeout tx session for 0x%05X (expected EOMA)", session->get_parameter_group_number());
 					abort_session(session, ConnectionAbortReason::Timeout);
@@ -1002,8 +1052,8 @@ namespace isobus
 		                              CANIdentifier::CANPriority::PriorityLowest7);
 		if (retVal)
 		{
-			session->set_cts_number_of_packets(packetsThisSegment);
 			session->set_acknowledged_packet_number(session->get_last_packet_number());
+			session->set_cts_number_of_packets(packetsThisSegment);
 		}
 		return retVal;
 	}

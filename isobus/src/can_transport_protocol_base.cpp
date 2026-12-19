@@ -91,6 +91,32 @@ namespace isobus
 		return SystemTiming::get_time_elapsed_ms(timestamp_ms);
 	}
 
+	bool TransportProtocolSessionBase::register_retransmit_request(std::uint32_t firstPacketNumber)
+	{
+		if (firstPacketNumber != retransmitPacketNumber)
+		{
+			retransmitPacketNumber = firstPacketNumber;
+			retransmitRequests = 0;
+		}
+		if (retransmitRequests >= MAX_RETRANSMIT_REQUESTS)
+		{
+			return false;
+		}
+		retransmitRequests++;
+		return true;
+	}
+
+	void TransportProtocolSessionBase::set_on_hold(bool value)
+	{
+		onHold = value;
+		update_timestamp();
+	}
+
+	bool TransportProtocolSessionBase::get_on_hold() const
+	{
+		return onHold;
+	}
+
 	void TransportProtocolSessionBase::complete(bool success) const
 	{
 		if ((nullptr != sessionCompleteCallback) && (Direction::Transmit == direction))
