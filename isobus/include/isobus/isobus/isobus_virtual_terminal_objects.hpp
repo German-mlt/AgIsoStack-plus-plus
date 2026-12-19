@@ -2881,6 +2881,10 @@ namespace isobus
 		                      const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool);
 		bool advance();
 
+		/// @brief Enables or disables the animation, and moves it to its first child when it has to (B.25)
+		/// @param[in] value_ true to enable it
+		void set_enabled(bool value_);
+
 		std::uint16_t refreshInterval = 0;
 		std::uint8_t value = 255;
 		bool enabled = false;

@@ -1286,9 +1286,21 @@ namespace isobus
 
 						case VirtualTerminalObjectType::ObjectPointer:
 						{
-							std::static_pointer_cast<ObjectPointer>(lTargetObject)->set_value(get_low_16_bits(value));
-							onRepaintEventDispatcher.call(managedWorkingSet);
-							send_change_numeric_value_response(objectId, 0, value, message.get_source_control_function());
+							const std::uint16_t referencedObjectID = get_low_16_bits(value);
+
+							if ((NULL_OBJECT_ID == referencedObjectID) || (nullptr != managedWorkingSet->get_object_by_id(referencedObjectID)))
+							{
+								std::static_pointer_cast<ObjectPointer>(lTargetObject)->set_value(referencedObjectID);
+								onRepaintEventDispatcher.call(managedWorkingSet);
+								send_change_numeric_value_response(objectId, 0, value, message.get_source_control_function());
+							}
+							else
+							{
+								// 4.6.11.5: an invalid reference can be reported at once
+								send_change_numeric_value_response(objectId, get_bit(static_cast<std::uint8_t>(ChangeNumericValueErrorBit::InvalidValue)), value, message.get_source_control_function());
+								LOG_WARNING("[VT Server]: Client %u change numeric value: object pointer %u cannot reference missing object %u", managedWorkingSet->get_control_function()->get_address(), objectId, referencedObjectID);
+								logSuccess = false;
+							}
 						}
 						break;
 
@@ -1418,12 +1430,7 @@ namespace isobus
 							case VirtualTerminalObjectType::Animation:
 							{
 								auto animation = std::static_pointer_cast<Animation>(lTargetObject);
-								const bool wasEnabled = animation->enabled;
-								animation->enabled = (0 != data[3]);
-								if (animation->enabled && !wasEnabled)
-									animation->value = animation->firstChildIndex;
-								if (!animation->enabled && (((animation->options >> 1) & 0x03) == 1))
-									animation->value = animation->firstChildIndex;
+								animation->set_enabled(0 != data[3]);
 								send_enable_disable_object_response(objectId, 0, animation->enabled, message.get_source_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
 							}

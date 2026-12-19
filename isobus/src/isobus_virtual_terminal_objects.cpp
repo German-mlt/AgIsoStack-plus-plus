@@ -300,6 +300,7 @@ namespace isobus
 					case VirtualTerminalObjectType::OutputArchedBarGraph:
 					case VirtualTerminalObjectType::GraphicsContext:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
 					{
 						// Valid Objects
@@ -476,6 +477,7 @@ namespace isobus
 					case VirtualTerminalObjectType::GraphicsContext:
 					case VirtualTerminalObjectType::Animation:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
 					case VirtualTerminalObjectType::ExternalObjectPointer:
 					case VirtualTerminalObjectType::AuxiliaryFunctionType2:
@@ -658,6 +660,7 @@ namespace isobus
 					case VirtualTerminalObjectType::GraphicsContext:
 					case VirtualTerminalObjectType::Animation:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
 					case VirtualTerminalObjectType::ExternalObjectPointer:
 					case VirtualTerminalObjectType::AuxiliaryFunctionType2:
@@ -889,6 +892,7 @@ namespace isobus
 					case VirtualTerminalObjectType::OutputLinearBarGraph:
 					case VirtualTerminalObjectType::Animation:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
 					case VirtualTerminalObjectType::ExternalObjectPointer:
 					case VirtualTerminalObjectType::AuxiliaryFunctionType2:
@@ -1114,6 +1118,7 @@ namespace isobus
 					case VirtualTerminalObjectType::OutputLinearBarGraph:
 					case VirtualTerminalObjectType::Animation:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
 					case VirtualTerminalObjectType::ExternalObjectPointer:
 					case VirtualTerminalObjectType::Macro:
@@ -1470,6 +1475,8 @@ namespace isobus
 					case VirtualTerminalObjectType::OutputArchedBarGraph:
 					case VirtualTerminalObjectType::GraphicsContext:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
+					case VirtualTerminalObjectType::ExternalObjectPointer:
 					case VirtualTerminalObjectType::ObjectPointer:
 					case VirtualTerminalObjectType::Animation:
 					case VirtualTerminalObjectType::Macro:
@@ -6122,7 +6129,7 @@ namespace isobus
 			case AttributeName::Height: set_height(static_cast<std::uint16_t>(raw)); break;
 			case AttributeName::RefreshInterval: refreshInterval = static_cast<std::uint16_t>(raw); break;
 			case AttributeName::Value: value = static_cast<std::uint8_t>(raw); break;
-			case AttributeName::Enabled: if (raw > 1) { error = AttributeError::InvalidValue; return false; } enabled = raw != 0; break;
+			case AttributeName::Enabled: if (raw > 1) { error = AttributeError::InvalidValue; return false; } set_enabled(raw != 0); break;
 			case AttributeName::FirstChildIndex: firstChildIndex = static_cast<std::uint8_t>(raw); break;
 			case AttributeName::LastChildIndex: lastChildIndex = static_cast<std::uint8_t>(raw); break;
 			case AttributeName::DefaultChildIndex: defaultChildIndex = static_cast<std::uint8_t>(raw); break;
@@ -6156,6 +6163,17 @@ namespace isobus
 	{
 		if ((index >= children.size()) || ((NULL_OBJECT_ID != id) && (nullptr == get_object_by_id(id, pool)))) return false;
 		children[index].id = id; return true;
+	}
+
+	void Animation::set_enabled(bool value_)
+	{
+		constexpr std::uint8_t RESET_TO_FIRST = 1;
+		const bool resets = value_ ? !enabled : (RESET_TO_FIRST == ((options >> 1) & 0x03));
+		enabled = value_;
+		if (resets)
+		{
+			value = firstChildIndex;
+		}
 	}
 
 	bool Animation::advance()
