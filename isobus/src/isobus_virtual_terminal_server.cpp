@@ -3732,16 +3732,18 @@ namespace isobus
 
 		buffer[1] = get_low_byte(objectID);
 
+		// F.49 and F.63: the error code follows the object ID, of one or two bytes
 		if (extendedMacro)
 		{
 			buffer[2] = get_high_byte(objectID);
+			buffer[3] = errorBitfield;
 		}
 		else
 		{
-			buffer[2] = 0xFF;
+			buffer[2] = errorBitfield;
+			buffer[3] = 0xFF;
 		}
 
-		buffer[3] = errorBitfield;
 		buffer[4] = 0xFF;
 		buffer[5] = 0xFF;
 		buffer[6] = 0xFF;
