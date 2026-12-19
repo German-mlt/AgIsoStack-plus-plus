@@ -1821,18 +1821,20 @@ namespace isobus
 						tempObject->set_size(static_cast<FontAttributes::FontSize>(iopData[4]));
 
 						std::uint8_t fontType = iopData[5];
-						const bool knownFontType = (fontType <= static_cast<std::uint8_t>(FontAttributes::FontType::ISO8859_7)) &&
-						  (fontType != static_cast<std::uint8_t>(FontAttributes::FontType::Reserved_1)) &&
-						  (fontType != static_cast<std::uint8_t>(FontAttributes::FontType::Reserved_2));
-						if (!knownFontType &&
+
+						if (!FontAttributes::get_is_size_valid(iopData[4], iopData[6]) &&
+						    !tolerate(decodedID, decodedType, "undefined font size " + isobus::to_string(static_cast<int>(iopData[4])) + "; a defined size is used"))
+						{
+							LOG_ERROR("[WS]: Undefined font size %u", iopData[4]);
+							break;
+						}
+						if (!FontAttributes::get_is_type_supported(fontType) &&
 						    tolerate(decodedID, decodedType, "proprietary or reserved font type " + isobus::to_string(static_cast<int>(fontType)) + "; ISO 8859-1 is used"))
 						{
 							fontType = static_cast<std::uint8_t>(FontAttributes::FontType::ISO8859_1);
 						}
 
-						if ((fontType <= static_cast<std::uint8_t>(FontAttributes::FontType::ISO8859_7)) &&
-						    (fontType != static_cast<std::uint8_t>(FontAttributes::FontType::Reserved_1)) &&
-						    (fontType != static_cast<std::uint8_t>(FontAttributes::FontType::Reserved_2)))
+						if (FontAttributes::get_is_type_supported(fontType))
 						{
 							tempObject->set_type(static_cast<FontAttributes::FontType>(fontType));
 							tempObject->set_style(iopData[6]);

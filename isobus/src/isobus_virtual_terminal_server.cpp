@@ -1460,8 +1460,8 @@ namespace isobus
 
 					if (nullptr != lTargetObject)
 					{
-						auto xRelativeChange = static_cast<std::int8_t>(static_cast<std::int16_t>(data[5]) - 127);
-						auto yRelativeChange = static_cast<std::int8_t>(static_cast<std::int16_t>(data[6]) - 127);
+						const auto xRelativeChange = static_cast<std::int16_t>(data[5] - 127); // From -127 to 128
+						const auto yRelativeChange = static_cast<std::int16_t>(data[6] - 127); // From -127 to 128
 						bool anyObjectMatched = parentObject->offset_all_children_with_id(objectID, xRelativeChange, yRelativeChange);
 
 						onRepaintEventDispatcher.call(managedWorkingSet);
@@ -1556,6 +1556,9 @@ namespace isobus
 							case VirtualTerminalObjectType::InputString:
 								capacity = std::static_pointer_cast<InputString>(stringObject)->get_value().size();
 								break;
+							case VirtualTerminalObjectType::InputAttributes:
+								capacity = std::static_pointer_cast<InputAttributes>(stringObject)->get_validation_string().size();
+								break;
 							default:
 								stringTarget = false;
 								break;
@@ -1574,16 +1577,18 @@ namespace isobus
 						const bool wide = newStringValue.size() >= 2 &&
 						                  static_cast<std::uint8_t>(newStringValue[0]) == 0xFF &&
 						                  static_cast<std::uint8_t>(newStringValue[1]) == 0xFE;
-						if (stringTarget && wide && (newStringValue.size() % 2 != 0 || capacity % 2 != 0))
+						if (wide && (newStringValue.size() % 2 != 0))
 						{
-							send_change_string_value_response(objectIdToChange, get_bit(static_cast<std::uint8_t>(ChangeStringValueErrorBit::AnyOtherError)), message.get_source_control_function());
-							break;
+							newStringValue.pop_back(); // 4.6.19.7: the last byte of an odd WideString is ignored
 						}
 						const auto padString = [wide](std::string &value, std::size_t length) {
 							while (value.size() < length)
 							{
 								value.push_back(' ');
-								if (wide) value.push_back('\0');
+								if (wide && (value.size() < length))
+								{
+									value.push_back('\0');
+								}
 							}
 						};
 
@@ -1631,6 +1636,16 @@ namespace isobus
 							}
 							break;
 
+							case VirtualTerminalObjectType::InputAttributes:
+							{
+								padString(newStringValue, capacity);
+								std::static_pointer_cast<InputAttributes>(stringObject)->set_validation_string(newStringValue);
+								send_change_string_value_response(objectIdToChange, 0, message.get_source_control_function());
+								onRepaintEventDispatcher.call(managedWorkingSet);
+								LOG_DEBUG("[VT Server]: Client %u change string value command for input attributes object %u.", managedWorkingSet->get_control_function()->get_address(), objectIdToChange);
+							}
+							break;
+
 							default:
 							{
 								send_change_string_value_response(objectIdToChange, get_bit(static_cast<std::uint8_t>(ChangeStringValueErrorBit::InvalidObjectID)), message.get_source_control_function());
@@ -1664,11 +1679,18 @@ namespace isobus
 				{
 					auto fillObject = std::static_pointer_cast<FillAttributes>(object);
 
-					if (((nullptr != fillPatternObject) && (VirtualTerminalObjectType::PictureGraphic == fillPatternObject->get_object_type())) || (NULL_OBJECT_ID == fillPatternID))
+					// The pattern is ignored with any other fill type (Table B.50)
+					const bool usesPattern = (data[3] == static_cast<std::uint8_t>(FillAttributes::FillType::FillWithPatternGivenByFillPatternAttribute));
+					const bool validPattern = ((nullptr != fillPatternObject) && (VirtualTerminalObjectType::PictureGraphic == fillPatternObject->get_object_type())) || (NULL_OBJECT_ID == fillPatternID);
+
+					if (validPattern || !usesPattern)
 					{
 						if (data[3] <= static_cast<std::uint8_t>(FillAttributes::FillType::FillWithPatternGivenByFillPatternAttribute))
 						{
-							fillObject->set_fill_pattern(fillPatternID);
+							if (validPattern)
+							{
+								fillObject->set_fill_pattern(fillPatternID);
+							}
 							fillObject->set_type(static_cast<FillAttributes::FillType>(data[3]));
 							fillObject->set_background_color(data[4]);
 							send_change_fill_attributes_response(objectIdToChange, 0, message.get_source_control_function());
@@ -2024,7 +2046,10 @@ namespace isobus
 				if ((nullptr != targetObject) &&
 				    (VirtualTerminalObjectType::FontAttributes == targetObject->get_object_type()))
 				{
-					if (fontSize <= static_cast<std::uint8_t>(FontAttributes::FontSize::Size128x192))
+					const bool validSize = FontAttributes::get_is_size_valid(fontSize, fontStyle);
+					const bool validType = FontAttributes::get_is_type_supported(fontType);
+
+					if (validSize && validType)
 					{
 						auto font = std::static_pointer_cast<FontAttributes>(targetObject);
 						font->set_colour(fontColour);
@@ -2037,8 +2062,10 @@ namespace isobus
 					}
 					else
 					{
-						LOG_WARNING("[VT Server]: Client %u change font attributes command: invalid font size %u. ObjectID: %u", managedWorkingSet->get_control_function()->get_address(), fontSize, objectID);
-						send_change_font_attributes_response(objectID, get_bit(static_cast<std::uint8_t>(ChangeFontAttributesErrorBit::InvalidSize)), message.get_source_control_function());
+						const std::uint8_t errors = static_cast<std::uint8_t>((validSize ? 0 : get_bit(static_cast<std::uint8_t>(ChangeFontAttributesErrorBit::InvalidSize))) |
+						                                                      (validType ? 0 : get_bit(static_cast<std::uint8_t>(ChangeFontAttributesErrorBit::InvalidType))));
+						LOG_WARNING("[VT Server]: Client %u change font attributes command: invalid font size %u or type %u. ObjectID: %u", managedWorkingSet->get_control_function()->get_address(), fontSize, fontType, objectID);
+						send_change_font_attributes_response(objectID, errors, message.get_source_control_function());
 					}
 				}
 				else
@@ -2151,7 +2178,11 @@ namespace isobus
 				auto targetObject = managedWorkingSet->get_object_by_id(objectID);
 				std::uint8_t backgroundColour = data[3];
 
-				if (nullptr != targetObject)
+				if ((nullptr != targetObject) && !supports_object_functionally(targetObject->get_object_type()))
+				{
+					send_change_background_colour_response(objectID, get_bit(static_cast<std::uint8_t>(ChangeBackgroundColourErrorBit::AnyOtherError)), backgroundColour, message.get_source_control_function());
+				}
+				else if (nullptr != targetObject)
 				{
 					switch (targetObject->get_object_type())
 					{
@@ -2571,6 +2602,8 @@ namespace isobus
 				if ((NULL_OBJECT_ID != objectID) && !object) error = 0x01;
 				else if (object && (VirtualTerminalObjectType::ColourMap != object->get_object_type()) &&
 				         (VirtualTerminalObjectType::ColourPalette != object->get_object_type())) error = 0x02;
+				else if (object && (VirtualTerminalObjectType::ColourMap == object->get_object_type()) &&
+				         (std::static_pointer_cast<ColourMap>(object)->get_number_of_colour_indexes() < 256U)) error = 0x02; // B.17: fewer entries than the colours of the VT
 				else
 				{
 					std::array<VTColourVector, 256> oldColours;

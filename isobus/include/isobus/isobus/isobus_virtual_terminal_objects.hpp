@@ -306,7 +306,7 @@ namespace isobus
 		/// @param[in] xOffset The relative amount to offset the object(s) by in the X axis
 		/// @param[in] yOffset The relative amount to offset the object(s) by in the Y axis
 		/// @returns true if any child matched the specified object ID, otherwise false if no children were found with the specified ID.
-		bool offset_all_children_with_id(std::uint16_t childObjectID, std::int8_t xOffset, std::int8_t yOffset);
+		bool offset_all_children_with_id(std::uint16_t childObjectID, std::int16_t xOffset, std::int16_t yOffset);
 
 		/// @brief Removes an object reference from another object. All fields must exactly match for the object to be removed.
 		/// This is because objects can have multiple of the same child at different places, so we can't infer which one to
@@ -3244,6 +3244,20 @@ namespace isobus
 			ProprietaryBegin = 240, ///< The beginning of the proprietary range
 			ProprietaryEnd = 255 ///< The end of the proprietary region
 		};
+
+		static constexpr std::uint8_t MIN_PROPORTIONAL_HEIGHT = 8; ///< Smallest height of a proportional font in pixels
+		static constexpr std::uint8_t MAX_PROPORTIONAL_HEIGHT = 192; ///< Height of the largest font size, which limits proportional fonts
+
+		/// @brief Returns if a font size can be used with a font style (Table B.46)
+		/// @param[in] fontSize The font size: a height in pixels for proportional fonts, else a FontSize
+		/// @param[in] fontStyle The font style bitfield
+		/// @returns true if the size is valid for the style, otherwise false
+		static bool get_is_size_valid(std::uint8_t fontSize, std::uint8_t fontStyle);
+
+		/// @brief Returns if a font type selects one of the character sets in Table K.1
+		/// @param[in] fontType The font type
+		/// @returns true if the type is neither reserved nor proprietary
+		static bool get_is_type_supported(std::uint8_t fontType);
 
 		/// @brief Constructor for a font attributes object
 		FontAttributes() = default;

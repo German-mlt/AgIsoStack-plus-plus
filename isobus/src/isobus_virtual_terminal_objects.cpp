@@ -184,7 +184,7 @@ namespace isobus
 		}
 	}
 
-	bool VTObject::offset_all_children_with_id(std::uint16_t childObjectID, std::int8_t xOffset, std::int8_t yOffset)
+	bool VTObject::offset_all_children_with_id(std::uint16_t childObjectID, std::int16_t xOffset, std::int16_t yOffset)
 	{
 		bool retVal = false;
 
@@ -1535,7 +1535,10 @@ namespace isobus
 
 				case AttributeName::Options:
 				{
+					// The latchable bit cannot be changed at runtime (Table B.14)
+					const bool latchable = get_option(Options::Latchable);
 					set_options(static_cast<std::uint8_t>(rawAttributeData));
+					set_option(Options::Latchable, latchable);
 					retVal = true;
 				}
 				break;
@@ -6580,7 +6583,7 @@ namespace isobus
 
 				case AttributeName::FontSize:
 				{
-					if (rawAttributeData <= static_cast<std::uint8_t>(FontAttributes::FontSize::Size128x192))
+					if ((rawAttributeData <= 0xFF) && get_is_size_valid(static_cast<std::uint8_t>(rawAttributeData), get_style()))
 					{
 						set_size(static_cast<FontAttributes::FontSize>(rawAttributeData));
 						retVal = true;
@@ -6594,8 +6597,15 @@ namespace isobus
 
 				case AttributeName::FontType:
 				{
-					set_type(static_cast<FontAttributes::FontType>(rawAttributeData));
-					retVal = true;
+					if ((rawAttributeData <= 0xFF) && get_is_type_supported(static_cast<std::uint8_t>(rawAttributeData)))
+					{
+						set_type(static_cast<FontAttributes::FontType>(rawAttributeData));
+						retVal = true;
+					}
+					else
+					{
+						returnedError = AttributeError::AnyOtherError;
+					}
 				}
 				break;
 
@@ -6723,9 +6733,24 @@ namespace isobus
 		colour = value;
 	}
 
+	bool FontAttributes::get_is_size_valid(std::uint8_t fontSize, std::uint8_t fontStyle)
+	{
+		// Table B.46: a height in pixels if the font is proportional, else one of the fixed sizes
+		const bool proportional = 0 != (fontStyle & (1U << static_cast<std::uint8_t>(FontStyleBits::ProportionalFontRendering)));
+		return proportional ? ((fontSize >= MIN_PROPORTIONAL_HEIGHT) && (fontSize <= MAX_PROPORTIONAL_HEIGHT)) :
+		                      (fontSize <= static_cast<std::uint8_t>(FontSize::Size128x192));
+	}
+
+	bool FontAttributes::get_is_type_supported(std::uint8_t fontType)
+	{
+		return (fontType <= static_cast<std::uint8_t>(FontType::ISO8859_7)) &&
+		  (fontType != static_cast<std::uint8_t>(FontType::Reserved_1)) &&
+		  (fontType != static_cast<std::uint8_t>(FontType::Reserved_2));
+	}
+
 	std::uint8_t FontAttributes::get_font_width_pixels() const
 	{
-		std::uint8_t retVal = 0;
+		std::uint8_t retVal = 6; // Default font for undefined sizes
 
 		switch (static_cast<FontSize>(size))
 		{
@@ -6802,7 +6827,12 @@ namespace isobus
 
 	std::uint8_t FontAttributes::get_font_height_pixels() const
 	{
-		std::uint8_t retVal = 0;
+		std::uint8_t retVal = MIN_PROPORTIONAL_HEIGHT; // Default font for undefined sizes
+
+		if (get_style(FontStyleBits::ProportionalFontRendering) && (size >= MIN_PROPORTIONAL_HEIGHT))
+		{
+			return (size > MAX_PROPORTIONAL_HEIGHT) ? MAX_PROPORTIONAL_HEIGHT : size;
+		}
 
 		switch (static_cast<FontSize>(size))
 		{
@@ -7003,9 +7033,22 @@ namespace isobus
 
 	bool FillAttributes::get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool) const
 	{
-		return ((NULL_OBJECT_ID == get_fill_pattern()) ||
-		        ((nullptr != get_object_by_id(get_fill_pattern(), objectPool)) &&
-		         (VirtualTerminalObjectType::PictureGraphic == get_object_by_id(get_fill_pattern(), objectPool)->get_object_type())));
+		if ((FillType::FillWithPatternGivenByFillPatternAttribute != get_type()) || (NULL_OBJECT_ID == get_fill_pattern()))
+		{
+			return true; // The pattern is ignored with any other fill type (Table B.50)
+		}
+		const auto pattern = get_object_by_id(get_fill_pattern(), objectPool);
+
+		if ((nullptr == pattern) || (VirtualTerminalObjectType::PictureGraphic != pattern->get_object_type()))
+		{
+			return false;
+		}
+		// The rows of a pattern cannot have unused bits (Table B.50)
+		const auto picture = std::static_pointer_cast<PictureGraphic>(pattern);
+		const std::uint16_t pixelsPerByte = (PictureGraphic::Format::Monochrome == picture->get_format()) ? 8 :
+		  (PictureGraphic::Format::FourBitColour == picture->get_format())                                ? 2 :
+		                                                                                                    1;
+		return 0 == (picture->get_actual_width() % pixelsPerByte);
 	}
 
 	bool FillAttributes::set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool, AttributeError &returnedError)

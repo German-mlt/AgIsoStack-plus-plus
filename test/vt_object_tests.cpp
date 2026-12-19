@@ -517,6 +517,9 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, ButtonTests)
 
 	// Test Options attribute
 	EXPECT_TRUE(button->set_attribute(static_cast<std::uint8_t>(Button::AttributeName::Options), 0x01, objects, error));
+	EXPECT_EQ(button->get_option(Button::Options::Latchable), false); // Cannot change at runtime (Table B.14)
+	button->set_option(Button::Options::Latchable, true);
+	EXPECT_TRUE(button->set_attribute(static_cast<std::uint8_t>(Button::AttributeName::Options), 0x00, objects, error));
 	EXPECT_EQ(button->get_option(Button::Options::Latchable), true);
 
 	button->set_option(Button::Options::NoBorder, true);
