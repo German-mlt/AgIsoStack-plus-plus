@@ -166,7 +166,7 @@ namespace isobus
 		    (dataLength <= CANMessage::ABSOLUTE_MAX_MESSAGE_LENGTH) &&
 		    (nullptr != sourceControlFunction) &&
 		    ((parameterGroupNumber == static_cast<std::uint32_t>(CANLibParameterGroupNumber::AddressClaim)) ||
-		     (sourceControlFunction->get_address_valid())))
+		     (sourceControlFunction->get_address_claim_confirmed())))
 		{
 			std::unique_ptr<CANMessageData> messageData;
 			if (nullptr != frameChunkCallback)
@@ -801,8 +801,11 @@ namespace isobus
 								              // check our ISO NAME versus the claimed NAME. If ours is lower, we win the
 								              // arbitration and can keep our address. If not, we need to
 								              // re-arbitrate our address.
-								              if ((claimedNAME > cf->get_NAME().get_full_name()) &&
-								                  (InternalControlFunction::State::AddressClaimingComplete == std::static_pointer_cast<InternalControlFunction>(cf)->get_current_state()))
+								              // An answer to a request for address claim may be pending meanwhile.
+								              const auto claimState = std::static_pointer_cast<InternalControlFunction>(cf)->get_current_state();
+								              const bool hasClaimed = (InternalControlFunction::State::AddressClaimingComplete == claimState) ||
+								                (InternalControlFunction::State::SendReclaimAddressOnRequest == claimState);
+								              if ((claimedNAME > cf->get_NAME().get_full_name()) && hasClaimed)
 								              {
 									              LOG_DEBUG("[AC]: Internal control function %016llx on channel %u won address contention against an ECU with NAME %016llx.",
 									                        cf->get_NAME().get_full_name(),
@@ -820,7 +823,7 @@ namespace isobus
 
 									              // This check is not strictly needed, but sanity check the state of the address claim state machine
 									              // to ensure we're not advancing it. We don't want to go from an unclaimed state to the contention state.
-									              if (InternalControlFunction::State::AddressClaimingComplete == std::static_pointer_cast<InternalControlFunction>(cf)->get_current_state())
+									              if (hasClaimed)
 									              {
 										              std::static_pointer_cast<InternalControlFunction>(cf)->set_current_state(InternalControlFunction::State::WaitForRequestContentionPeriod);
 									              }

@@ -162,7 +162,7 @@ TEST_F(CoreTest, CommandedAddress)
 	  {
 	    2, // Sequence Number
 	    static_cast<std::uint8_t>(rawNAME >> 56),
-	    0x04, // Address
+	    0x94, // Address
 	    0xFF,
 	    0xFF,
 	    0xFF,
@@ -172,7 +172,7 @@ TEST_F(CoreTest, CommandedAddress)
 	CANNetworkManager::CANNetwork.update();
 
 	time_source.update_for_ms(500);
-	EXPECT_EQ(0x04, internalECU->get_address());
+	EXPECT_EQ(0x94, internalECU->get_address());
 
 	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
 	CANNetworkManager::CANNetwork.deactivate_control_function(externalECU);

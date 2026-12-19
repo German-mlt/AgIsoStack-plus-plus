@@ -69,7 +69,7 @@ namespace test_helpers
 
 		// Make sure address claiming is done before we return
 		auto addressClaimedFuture = std::async(std::launch::async, [&internalECU, &time_source]() {
-			while (!internalECU->get_address_valid())
+			while (!internalECU->get_address_claim_confirmed())
 				time_source.update_for_ms(100);
 		});
 

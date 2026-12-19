@@ -23,7 +23,8 @@ namespace isobus
 {
 	InternalControlFunction::InternalControlFunction(NAME desiredName, std::uint8_t preferredAddress, std::uint8_t CANPort) :
 	  ControlFunction(desiredName, NULL_CAN_ADDRESS, CANPort, Type::Internal),
-	  preferredAddress(preferredAddress)
+	  preferredAddress(preferredAddress),
+	  initialAddress(preferredAddress)
 	{
 		assert(preferredAddress != BROADCAST_CAN_ADDRESS);
 		assert(CANPort < CAN_PORT_MAXIMUM);
@@ -34,7 +35,11 @@ namespace isobus
 			assert(desiredName.get_arbitrary_address_capable());
 		}
 
-		std::default_random_engine generator;
+		// RTxD is 0 to 153 ms, and has to differ between devices that are switched on at the same
+		// time. The NAME is unique on the network, so it makes a good seed where no other is available.
+		const std::uint64_t fullName = desiredName.get_full_name();
+		std::seed_seq seed{ static_cast<std::uint32_t>(fullName), static_cast<std::uint32_t>(fullName >> 32), SystemTiming::get_timestamp_ms() };
+		std::minstd_rand generator(seed);
 		std::uniform_int_distribution<unsigned short> distribution(0, 255);
 		randomClaimDelay_ms = static_cast<std::uint8_t>(distribution(generator) * 0.6); // Defined by ISO part 5
 	}
@@ -64,7 +69,9 @@ namespace isobus
 				endAddress = 158;
 				break;
 			case NAME::IndustryGroup::AgriculturalAndForestryEquipment:
-				endAddress = 235;
+				// 236 to 247 are preferred addresses, but not locked to a function (ISO 11783-5:2019 4.3.3.3).
+				// They are the last ones to be tried, as the search goes upwards.
+				endAddress = 247;
 				break;
 			case NAME::IndustryGroup::ConstructionEquipment:
 			case NAME::IndustryGroup::Marine:
@@ -94,10 +101,17 @@ namespace isobus
 				if ((static_cast<std::uint32_t>(CANLibParameterGroupNumber::AddressClaim) == requestedPGN) &&
 				    ((CANIdentifier::GLOBAL_ADDRESS == message.get_identifier().get_destination_address()) ||
 				     ((get_address_valid()) &&
-				      (get_address() == message.get_identifier().get_destination_address()))) &&
-				    (State::AddressClaimingComplete == get_current_state()))
+				      (get_address() == message.get_identifier().get_destination_address()))))
 				{
-					set_current_state(State::SendReclaimAddressOnRequest);
+					if (State::AddressClaimingComplete == get_current_state())
+					{
+						set_current_state(State::SendReclaimAddressOnRequest);
+					}
+					else if (State::UnableToClaim == get_current_state())
+					{
+						// Every request is answered, also without an address (ISO 11783-5:2019 4.5.3 and 4.5.5)
+						set_current_state(State::SendCannotClaim);
+					}
 				}
 			}
 			break;
@@ -136,10 +150,7 @@ namespace isobus
 
 			case State::WaitForClaim:
 			{
-				if (SystemTiming::time_expired_ms(stateChangeTimestamp_ms, randomClaimDelay_ms))
-				{
-					set_current_state(State::SendRequestForClaim);
-				}
+				set_current_state(State::SendRequestForClaim);
 			}
 			break;
 
@@ -154,7 +165,8 @@ namespace isobus
 
 			case State::WaitForRequestContentionPeriod:
 			{
-				if (SystemTiming::time_expired_ms(stateChangeTimestamp_ms, ADDRESS_CONTENTION_TIME_MS))
+				// 250 ms + RTxD (ISO 11783-5:2019 4.5.1)
+				if (SystemTiming::time_expired_ms(stateChangeTimestamp_ms, ADDRESS_CONTENTION_TIME_MS + randomClaimDelay_ms))
 				{
 					std::shared_ptr<ControlFunction> deviceAtOurPreferredAddress;
 					if (NULL_CAN_ADDRESS != preferredAddress)
@@ -170,29 +182,26 @@ namespace isobus
 						// Our address is free. This is the best outcome. Claim it.
 						set_current_state(State::SendPreferredAddressClaim);
 					}
+					else if (get_NAME().get_arbitrary_address_capable())
+					{
+						// Our address is not free, or we have none. Claim an unused one: an address that
+						// is in use is not taken from its owner, whatever its NAME (ISO 11783-5:2019 4.5.1 a).
+						set_current_state(State::SendArbitraryAddressClaim);
+					}
 					else if ((nullptr != deviceAtOurPreferredAddress) &&
 					         (deviceAtOurPreferredAddress->get_NAME().get_full_name() > get_NAME().get_full_name()))
 					{
-						// The device at our preferred address loses contention to us. This is the second best outcome, as we get our preferred address.
-						// It is possible for this to cause issues with some devices that don't properly implement address claiming, especially
-						// low quality J1939 devices. If you experience issues with devices that don't properly implement address claiming,
-						// you may want to set your preferred address to NULL_CAN_ADDRESS and allow for arbitrary address claiming instead.
+						// We can only use this address, and the device that has it loses contention to us (ISO 11783-5:2019 4.2.2)
 						set_current_state(State::ContendForPreferredAddress);
-					}
-					else if (get_NAME().get_arbitrary_address_capable())
-					{
-						// Our address is not free, and we lose contention, but we can tolerate an arbitrary address
-						set_current_state(State::SendArbitraryAddressClaim);
 					}
 					else
 					{
 						// Can't claim because we cannot tolerate an arbitrary address, and the CF at that spot wins contention
-						set_current_state(State::UnableToClaim);
+						set_current_state(State::SendCannotClaim);
 						LOG_ERROR("[AC]: Internal control function %016llx failed to claim its preferred address %u on channel %u, as it cannot tolerate for an arbitrary address and there is already a CF at the preferred address that wins contention.",
 						          get_NAME().get_full_name(),
 						          preferredAddress,
 						          get_can_port());
-						send_cannot_claim_source_address();
 					}
 				}
 			}
@@ -200,7 +209,7 @@ namespace isobus
 
 			case State::SendPreferredAddressClaim:
 			{
-				if (send_address_claim(preferredAddress))
+				if (send_new_address_claim(preferredAddress))
 				{
 					LOG_DEBUG("[AC]: Internal control function %016llx has claimed address %u on channel %u",
 					          get_NAME().get_full_name(),
@@ -242,7 +251,7 @@ namespace isobus
 						continue;
 					}
 					freeAddressFound = true;
-					if (!send_address_claim(i))
+					if (!send_new_address_claim(i))
 					{
 						sendFailed = true;
 						break;
@@ -282,8 +291,7 @@ namespace isobus
 					             get_NAME().get_full_name(),
 					             get_can_port());
 
-					set_current_state(State::UnableToClaim);
-					send_cannot_claim_source_address();
+					set_current_state(State::SendCannotClaim);
 				}
 			}
 			break;
@@ -300,7 +308,7 @@ namespace isobus
 
 			case State::ContendForPreferredAddress:
 			{
-				if (send_address_claim(preferredAddress))
+				if (send_new_address_claim(preferredAddress))
 				{
 					LOG_DEBUG("[AC]: Internal control function %016llx has won address contention and claimed address %u on channel %u",
 					          get_NAME().get_full_name(),
@@ -316,10 +324,27 @@ namespace isobus
 			}
 			break;
 
+			case State::SendCannotClaim:
+			{
+				// After an RTxD, so that two of these messages do not collide (ISO 11783-5:2019 4.4.2.4)
+				if (SystemTiming::time_expired_ms(stateChangeTimestamp_ms, randomClaimDelay_ms) && send_cannot_claim_source_address())
+				{
+					set_current_state(State::UnableToClaim);
+				}
+			}
+			break;
+
 			default:
 				break;
 		}
 		return hasClaimedAddress;
+	}
+
+	bool InternalControlFunction::get_address_claim_confirmed() const
+	{
+		return get_address_valid() &&
+		  ((State::AddressClaimingComplete == state) || (State::SendReclaimAddressOnRequest == state)) &&
+		  SystemTiming::time_expired_ms(claimTimestamp_ms, ADDRESS_CONTENTION_TIME_MS);
 	}
 
 	std::uint8_t InternalControlFunction::get_preferred_address() const
@@ -386,6 +411,16 @@ namespace isobus
 		return retVal;
 	}
 
+	bool InternalControlFunction::send_new_address_claim(std::uint8_t addressToClaim)
+	{
+		const bool retVal = send_address_claim(addressToClaim);
+		if (retVal)
+		{
+			claimTimestamp_ms = SystemTiming::get_timestamp_ms();
+		}
+		return retVal;
+	}
+
 	bool InternalControlFunction::send_cannot_claim_source_address()
 	{
 		return send_address_claim(0xFE);
@@ -398,29 +433,35 @@ namespace isobus
 			if (!controlFunctionNAME.get_arbitrary_address_capable())
 			{
 				LOG_ERROR("[AC]: Our address was commanded to a new value, but our ISO NAME doesn't support changing our address.");
+				set_current_state(State::SendReclaimAddressOnRequest);
 			}
 			else
 			{
-				std::shared_ptr<ControlFunction> deviceAtOurPreferredAddress = CANNetworkManager::CANNetwork.get_control_function(canPortIndex, commandedAddress);
-				preferredAddress = commandedAddress;
+				// 128 to 247, or the one assigned to our function (ISO 11783-5:2019 4.2.3)
+				const bool isAddressSuitable = (commandedAddress == initialAddress) ||
+				  ((commandedAddress >= ARBITRATION_STARTING_ADDRESS) && (commandedAddress <= ARBITRATION_LAST_ADDRESS));
+				const auto deviceAtCommandedAddress = CANNetworkManager::CANNetwork.get_control_function(canPortIndex, commandedAddress);
 
-				if (nullptr == deviceAtOurPreferredAddress)
+				if (isAddressSuitable && (commandedAddress != get_address()) && (nullptr == deviceAtCommandedAddress))
 				{
 					// Commanded address is free. We'll claim it.
+					preferredAddress = commandedAddress;
 					set_current_state(State::SendPreferredAddressClaim);
 					LOG_INFO("[AC]: Our address was commanded to a new value of %u", commandedAddress);
 				}
-				else if (deviceAtOurPreferredAddress->get_NAME().get_full_name() < controlFunctionNAME.get_full_name())
+				else if (isAddressSuitable && (nullptr != deviceAtCommandedAddress) &&
+				         (deviceAtCommandedAddress->get_NAME().get_full_name() > controlFunctionNAME.get_full_name()))
 				{
-					// We can steal the address of the device at our commanded address and force it to move
-					set_current_state(State::SendArbitraryAddressClaim);
+					// The device at the commanded address loses contention to us, and has to move
+					preferredAddress = commandedAddress;
+					set_current_state(State::ContendForPreferredAddress);
 					LOG_INFO("[AC]: Our address was commanded to a new value of %u, and an ECU at the target address is being evicted.", commandedAddress);
 				}
 				else
 				{
-					// We can't steal the address of the device at our commanded address, so we'll just ignore the command
-					// and log an error.
-					LOG_ERROR("[AC]: Our address was commanded to a new value of %u, but we cannot move to the target address.", commandedAddress);
+					// We cannot move: the answer is a claim of the address we have (ISO 11783-5:2019 4.4.2.5)
+					set_current_state(State::SendReclaimAddressOnRequest);
+					LOG_WARNING("[AC]: Our address was commanded to a new value of %u, but we cannot move to the target address.", commandedAddress);
 				}
 			}
 		}
