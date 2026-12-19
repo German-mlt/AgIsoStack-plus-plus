@@ -1497,10 +1497,14 @@ namespace isobus
 				auto workingSetObjectId = get_little_endian_uint16(data, 1);
 				auto newActiveMaskObjectId = get_little_endian_uint16(data, 3);
 				auto workingSetObject = managedWorkingSet->get_object_by_id(workingSetObjectId);
+				const auto newActiveMask = managedWorkingSet->get_object_by_id(newActiveMaskObjectId);
 
-				if (nullptr != workingSetObject)
+				// F.34, F.35: the first ID has to be the working set and the second one a data or alarm mask
+				if ((nullptr != workingSetObject) && (VirtualTerminalObjectType::WorkingSet == workingSetObject->get_object_type()))
 				{
-					if (nullptr != managedWorkingSet->get_object_by_id(newActiveMaskObjectId))
+					if ((nullptr != newActiveMask) &&
+					    ((VirtualTerminalObjectType::DataMask == newActiveMask->get_object_type()) ||
+					     (VirtualTerminalObjectType::AlarmMask == newActiveMask->get_object_type())))
 					{
 						std::static_pointer_cast<WorkingSet>(workingSetObject)->set_active_mask(newActiveMaskObjectId);
 						send_change_active_mask_response(newActiveMaskObjectId, 0, message.get_source_control_function());

@@ -827,7 +827,8 @@ namespace isobus
 			set_soft_key_mask(newMaskID);
 			retVal = true;
 		}
-		else if ((nullptr != objectPool.at(newMaskID)) &&
+		else if ((objectPool.end() != objectPool.find(newMaskID)) &&
+		         (nullptr != objectPool.at(newMaskID)) &&
 		         (VirtualTerminalObjectType::SoftKeyMask == objectPool.at(newMaskID)->get_object_type()))
 		{
 			set_soft_key_mask(newMaskID);
@@ -1311,16 +1312,12 @@ namespace isobus
 				{
 					returnedError = AttributeError::InvalidValue;
 
-					if (objectPool.find(objectID) != objectPool.end())
-					{
-						auto newName = static_cast<std::uint16_t>(rawAttributeData);
-						auto newNameObject = objectPool.at(newName);
+					auto newName = static_cast<std::uint16_t>(rawAttributeData);
 
-						if (validate_name(newName, objectPool))
-						{
-							nameID = newName;
-							retVal = true;
-						}
+					if (validate_name(newName, objectPool))
+					{
+						nameID = newName;
+						retVal = true;
 					}
 				}
 				break;
@@ -1426,33 +1423,15 @@ namespace isobus
 
 	bool KeyGroup::validate_name(std::uint16_t nameIDToValidate, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool) const
 	{
-		auto newNameObject = objectPool.at(nameIDToValidate);
-		bool retVal = false;
+		// B.20: an output string, or an object pointer that points to one. The pool may not have the object
+		// and a chain of pointers may never end, so each ID is looked up and the number of steps is bounded.
+		auto nameObject = get_object_by_id(nameIDToValidate, objectPool);
 
-		if ((NULL_OBJECT_ID != nameIDToValidate) &&
-		    (nullptr != newNameObject) &&
-		    ((VirtualTerminalObjectType::OutputString == newNameObject->get_object_type()) ||
-		     (VirtualTerminalObjectType::ObjectPointer == newNameObject->get_object_type())))
+		for (std::size_t i = 0; (i < objectPool.size()) && (nullptr != nameObject) && (VirtualTerminalObjectType::ObjectPointer == nameObject->get_object_type()); i++)
 		{
-			if (VirtualTerminalObjectType::ObjectPointer == newNameObject->get_object_type())
-			{
-				if (newNameObject->get_number_children() > 0)
-				{
-					auto label = objectPool.at(std::static_pointer_cast<ObjectPointer>(newNameObject)->get_child_id(0));
-
-					if ((nullptr != label) &&
-					    (VirtualTerminalObjectType::OutputString == label->get_object_type()))
-					{
-						retVal = true;
-					}
-				}
-			}
-			else
-			{
-				retVal = true;
-			}
+			nameObject = get_object_by_id(std::static_pointer_cast<ObjectPointer>(nameObject)->get_value(), objectPool);
 		}
-		return retVal;
+		return (nullptr != nameObject) && (VirtualTerminalObjectType::OutputString == nameObject->get_object_type());
 	}
 
 	VirtualTerminalObjectType Button::get_object_type() const
@@ -8983,7 +8962,8 @@ namespace isobus
 	{
 		bool retVal = (((NULL_OBJECT_ID == auxiliaryObjectID) || ((nullptr != get_object_by_id(auxiliaryObjectID, objectPool)))) && (pointerType <= 3));
 
-		if (retVal)
+		// J.4.7.1: the NULL object ID is allowed, there is nothing else to check then
+		if (retVal && (NULL_OBJECT_ID != auxiliaryObjectID))
 		{
 			// Check the referenced object is valid
 			auto object = get_object_by_id(auxiliaryObjectID, objectPool);
