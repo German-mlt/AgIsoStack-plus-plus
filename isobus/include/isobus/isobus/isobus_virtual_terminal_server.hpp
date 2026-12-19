@@ -275,12 +275,15 @@ namespace isobus
 		/// @returns The requested object pool associated with the version label.
 		virtual std::vector<std::uint8_t> load_version(const std::vector<std::uint8_t> &versionLabel, NAME clientNAME) = 0;
 
+		/// @brief Tells if an object pool fits in the VT's non-volatile memory.
+		/// @param[in] objectPoolSize The size of the object pool in bytes
+		/// @returns true if it fits, or if it is not known. When false, the client gets the error "insufficient memory available"
+		virtual bool get_is_enough_memory_to_store(std::size_t objectPoolSize) const;
+
 		/// @brief This function is called when the client wants the server to save an object pool
 		/// to the VT's non-volatile memory.
 		/// If the object pool is saved successfully, return true, otherwise return false.
-		/// @note This may be called multiple times with the same version, but different data. When this
-		/// happens, the expectation is that you will append each objectPool together into one large file.
-		/// @param[in] objectPool The object pool data to save
+		/// @param[in] objectPool The complete object pool, with the current values of its objects. It replaces the one stored with the same label
 		/// @param[in] versionLabel The object pool version to save for the given client NAME
 		/// @param[in] clientNAME The client requesting the object pool
 		/// @returns The requested object pool associated with the version label.
@@ -551,6 +554,14 @@ namespace isobus
 			StringTooLong = 2,
 			AnyOtherError = 3,
 			Reserved = 4 ///< In VT version 4 and 5 this bit was "value in use" but that is now deprecated
+		};
+
+		/// @brief Error bits of the Store Version responses (ISO 11783-6 E.5 and E.13)
+		enum class StoreVersionErrorBit : std::uint8_t
+		{
+			VersionLabelNotCorrect = 1,
+			InsufficientMemoryAvailable = 2,
+			AnyOtherError = 3
 		};
 
 		/// @brief Enumerates the different error bit indices that can be set in a delete version response
@@ -848,6 +859,12 @@ namespace isobus
 		/// @param[in] destination The control function to send the message to
 		/// @returns true if the message was sent, otherwise false
 		bool send_change_string_value_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
+
+		/// @brief Stores the object pool in use of a working set (ISO 11783-6 E.4 and E.12)
+		/// @param[in] workingSet The working set
+		/// @param[in] versionLabel The label, of 7 or 32 characters. If it is blank, the last stored version is replaced
+		/// @returns The error byte of the response, 0 if it was stored
+		std::uint8_t store_object_pool_version(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, const std::vector<std::uint8_t> &versionLabel);
 
 		/// @brief Sends a response to a delete version command
 		/// @param[in] errorBitfield An error bitfield to report back to the client

@@ -53,7 +53,8 @@ set(ISOBUS_SRC
 if(NOT CAN_STACK_DISABLE_THREADS)
   list(APPEND ISOBUS_SRC "isobus_virtual_terminal_server.cpp"
        "isobus_virtual_terminal_working_set_base.cpp"
-       "isobus_virtual_terminal_server_managed_working_set.cpp")
+       "isobus_virtual_terminal_server_managed_working_set.cpp"
+       "isobus_virtual_terminal_object_pool_export.cpp")
 endif()
 
 # Prepend the source directory path to all the source files

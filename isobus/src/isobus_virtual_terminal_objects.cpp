@@ -599,8 +599,8 @@ namespace isobus
 			retVal = true;
 		}
 		else if ((objectPool.end() != objectPool.find(newMaskID)) &&
-		         (nullptr != objectPool.at(newMaskID)) &&
-		         (VirtualTerminalObjectType::SoftKeyMask == objectPool.at(newMaskID)->get_object_type()))
+		         (nullptr != get_object_by_id(newMaskID, objectPool)) &&
+		         (VirtualTerminalObjectType::SoftKeyMask == get_object_by_id(newMaskID, objectPool)->get_object_type()))
 		{
 			set_soft_key_mask(newMaskID);
 			retVal = true;
@@ -1778,8 +1778,8 @@ namespace isobus
 					}
 					else if (objectPool.find(static_cast<std::uint16_t>(rawAttributeData)) != objectPool.end())
 					{
-						if (nullptr != objectPool.at(static_cast<std::uint16_t>(rawAttributeData)) &&
-						    (VirtualTerminalObjectType::FontAttributes == objectPool.at(static_cast<std::uint16_t>(rawAttributeData))->get_object_type()))
+						if (nullptr != get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool) &&
+						    (VirtualTerminalObjectType::FontAttributes == get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool)->get_object_type()))
 						{
 							set_foreground_colour_object_id(static_cast<std::uint16_t>(rawAttributeData));
 							retVal = true;
@@ -1803,8 +1803,8 @@ namespace isobus
 					}
 					else if (objectPool.find(static_cast<std::uint16_t>(rawAttributeData)) != objectPool.end())
 					{
-						if (nullptr != objectPool.at(static_cast<std::uint16_t>(rawAttributeData)) &&
-						    (VirtualTerminalObjectType::NumberVariable == objectPool.at(static_cast<std::uint16_t>(rawAttributeData))->get_object_type()))
+						if (nullptr != get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool) &&
+						    (VirtualTerminalObjectType::NumberVariable == get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool)->get_object_type()))
 						{
 							set_variable_reference(static_cast<std::uint16_t>(rawAttributeData));
 							retVal = true;
@@ -9065,8 +9065,8 @@ namespace isobus
 		{
 			if ((NULL_OBJECT_ID == rawAttributeData) ||
 			    ((nullptr != get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool)) &&
-			     ((VirtualTerminalObjectType::AuxiliaryFunctionType2 == objectPool.at(static_cast<std::uint16_t>(rawAttributeData))->get_object_type()) ||
-			      (VirtualTerminalObjectType::AuxiliaryInputType2 == objectPool.at(static_cast<std::uint16_t>(rawAttributeData))->get_object_type()))))
+			     ((VirtualTerminalObjectType::AuxiliaryFunctionType2 == get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool)->get_object_type()) ||
+			      (VirtualTerminalObjectType::AuxiliaryInputType2 == get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool)->get_object_type()))))
 			{
 				set_auxiliary_object_id(static_cast<std::uint16_t>(rawAttributeData));
 				retVal = true;

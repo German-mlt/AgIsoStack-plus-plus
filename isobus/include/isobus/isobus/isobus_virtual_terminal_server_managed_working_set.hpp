@@ -64,6 +64,11 @@ namespace isobus
 		bool get_is_object_pool_deleted() const;
 		/// @brief Returns if there is a parsed object pool in the object tree. It stays true while an update is parsed.
 		bool get_is_object_pool_in_use() const;
+
+		/// @brief Builds the raw object pool in use with the objects as they are now: their current
+		/// attributes, values, positions and lists (ISO 11783-6 E.4).
+		/// @returns The raw object pool, or an empty vector if there is none in use
+		std::vector<std::uint8_t> get_current_object_pool() const;
 		/// @brief Returns the objects that the last joined parse replaced or added to a pool that was in use
 		const std::vector<std::uint16_t> &get_updated_object_ids() const;
 		/// Server admission checks may identify a version-incompatible parsed object.
@@ -180,6 +185,7 @@ namespace isobus
 			using VirtualTerminalWorkingSetBase::faultingObjectID;
 			using VirtualTerminalWorkingSetBase::faultingObjectType;
 			using VirtualTerminalWorkingSetBase::objectRecords;
+			using VirtualTerminalWorkingSetBase::parse_next_object;
 			using VirtualTerminalWorkingSetBase::specialControlsID;
 			using VirtualTerminalWorkingSetBase::vtObjectTree;
 			using VirtualTerminalWorkingSetBase::workingSetID;
@@ -189,6 +195,11 @@ namespace isobus
 
 		/// @brief Moves the received objects into the object tree
 		void merge_received_objects();
+
+		/// @brief Parses a single record apart from the pool
+		/// @param[in] record The record of an object in the pool
+		/// @returns The object as it was when it was received, or nullptr
+		std::shared_ptr<VTObject> parse_record(std::vector<std::uint8_t> record) const;
 
 		/// @brief Leaves in iopFilesRawData a single file with the last record of each object,
 		/// followed by the files that were not parsed yet

@@ -585,6 +585,35 @@ namespace isobus
 		}
 	}
 
+	bool VirtualTerminalServer::get_is_enough_memory_to_store(std::size_t) const
+	{
+		return true;
+	}
+
+	std::uint8_t VirtualTerminalServer::store_object_pool_version(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, const std::vector<std::uint8_t> &versionLabel)
+	{
+		const auto clientNAME = workingSet->get_control_function()->get_NAME();
+		const bool blank = std::all_of(versionLabel.begin(), versionLabel.end(), [](std::uint8_t value) { return 0x20 == value; });
+		const bool anyStored = (VERSION_LABEL_LENGTH == versionLabel.size()) ? (!get_versions(clientNAME).empty()) : (!get_extended_versions(clientNAME).empty());
+
+		if (blank && (!anyStored))
+		{
+			return get_bit(static_cast<std::uint8_t>(StoreVersionErrorBit::VersionLabelNotCorrect));
+		}
+
+		const auto objectPool = workingSet->get_current_object_pool();
+		if (objectPool.empty())
+		{
+			LOG_WARNING("[VT Server]: Client %u wants to store its object pool, but it has none in use", workingSet->get_control_function()->get_address());
+			return get_bit(static_cast<std::uint8_t>(StoreVersionErrorBit::AnyOtherError));
+		}
+		if (!get_is_enough_memory_to_store(objectPool.size()))
+		{
+			return get_bit(static_cast<std::uint8_t>(StoreVersionErrorBit::InsufficientMemoryAvailable));
+		}
+		return save_version(objectPool, versionLabel, clientNAME) ? 0 : get_bit(static_cast<std::uint8_t>(StoreVersionErrorBit::AnyOtherError));
+	}
+
 	bool VirtualTerminalServer::execute_macro(std::uint16_t objectIDOfMacro, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
 	{
 		if (!workingSet || macroExecutionDepth >= 32)
@@ -1046,35 +1075,10 @@ namespace isobus
 
 			case Function::ExtendedStoreVersionCommand:
 			{
-				std::uint8_t error = 0;
-				if (data.size() != 33)
+				std::uint8_t error = get_bit(static_cast<std::uint8_t>(StoreVersionErrorBit::VersionLabelNotCorrect));
+				if (33 == data.size())
 				{
-					error = 0x02;
-				}
-				else
-				{
-					std::vector<std::uint8_t> label(data.begin() + 1, data.end());
-					const bool blank = std::all_of(label.begin(), label.end(), [](std::uint8_t value) { return value == 0x20; });
-					if (blank && get_extended_versions(managedWorkingSet->get_control_function()->get_NAME()).empty())
-					{
-						error = 0x02;
-					}
-					else if (!managedWorkingSet->get_any_object_pools())
-					{
-						error = 0x08;
-					}
-					else
-					{
-						std::vector<std::uint8_t> completePool;
-						for (std::size_t index = 0; index < managedWorkingSet->get_number_iop_files(); ++index)
-						{
-							const auto &segment = managedWorkingSet->get_iop_raw_data(index);
-							completePool.insert(completePool.end(), segment.begin(), segment.end());
-						}
-						if (!save_version(completePool, label,
-						                  managedWorkingSet->get_control_function()->get_NAME()))
-							error = 0x08;
-					}
+					error = store_object_pool_version(managedWorkingSet, std::vector<std::uint8_t>(data.begin() + 1, data.end()));
 				}
 				send_extended_version_response(data[0], error, message.get_source_control_function());
 			}
@@ -1219,54 +1223,14 @@ namespace isobus
 
 			case Function::StoreVersionCommand:
 			{
-				if (managedWorkingSet->get_any_object_pools())
-				{
-					std::vector<std::uint8_t> versionLabel;
-					bool allPoolsSaved = true;
-					versionLabel.reserve(VERSION_LABEL_LENGTH);
-
-					for (std::uint_fast8_t i = 0; i < VERSION_LABEL_LENGTH; i++)
-					{
-						versionLabel.push_back(data[i + 1]);
-					}
-
-					std::vector<std::uint8_t> completePool;
-					for (std::size_t i = 0; i < managedWorkingSet->get_number_iop_files(); ++i)
-					{
-						const auto &segment = managedWorkingSet->get_iop_raw_data(i);
-						completePool.insert(completePool.end(), segment.begin(), segment.end());
-					}
-					allPoolsSaved = save_version(completePool, versionLabel,
-					                             message.get_source_control_function()->get_NAME());
-
-					std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = { 0 };
-					buffer[0] = static_cast<std::uint8_t>(Function::StoreVersionCommand);
-					buffer[1] = 0xFF; // Reserved
-					buffer[2] = 0xFF; // Reserved
-					buffer[3] = 0xFF; // Reserved
-					buffer[4] = 0xFF; // Reserved
-					if (allPoolsSaved)
-					{
-						buffer[5] = 0; // No error
-					}
-					else
-					{
-						buffer[5] = 0x04; // Any other error
-					}
-					buffer[6] = 0xFF; // Reserved
-					buffer[7] = 0xFF; // Reserved
-					CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
-					                                               buffer.data(),
-					                                               CAN_DATA_LENGTH,
-					                                               serverInternalControlFunction,
-					                                               message.get_source_control_function(),
-					                                               get_priority());
-				}
-				else
-				{
-					// Whomever this is appears to be behaving badly, send them a NACK
-					send_acknowledgement(AcknowledgementType::Negative, static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUtoVirtualTerminal), serverInternalControlFunction, message.get_source_control_function());
-				}
+				const std::vector<std::uint8_t> versionLabel(data.begin() + 1, data.begin() + 1 + VERSION_LABEL_LENGTH);
+				const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = { static_cast<std::uint8_t>(Function::StoreVersionCommand), 0xFF, 0xFF, 0xFF, 0xFF, store_object_pool_version(managedWorkingSet, versionLabel), 0xFF, 0xFF };
+				CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+				                                               buffer.data(),
+				                                               CAN_DATA_LENGTH,
+				                                               serverInternalControlFunction,
+				                                               message.get_source_control_function(),
+				                                               get_priority());
 			}
 			break;
 
