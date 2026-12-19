@@ -920,11 +920,32 @@ namespace isobus
 		bool send_select_input_object_response(std::uint16_t objectID, std::uint8_t errorBitfield, SelectInputObjectResponse response, std::shared_ptr<ControlFunction> destination) const;
 		bool send_esc_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
 
-		/// @brief Sends the VT status message broadcast. The status message
-		/// contains information such as which working set is the active one, and information about
-		/// what the VT server is doing, such as busy flags. This message should be sent at 1 Hz.
+		/// @brief The bits of the busy codes in the VT Status message (ISO 11783-6 G.2)
+		enum class BusyCode : std::uint8_t
+		{
+			UpdatingVisibleMask = 0x01,
+			SavingToNonVolatileMemory = 0x02,
+			ExecutingCommand = 0x04,
+			ExecutingMacro = 0x08,
+			ParsingObjectPool = 0x10,
+			AuxiliaryLearnMode = 0x40,
+			OutOfMemory = 0x80
+		};
+
+		/// @brief Builds the VT status message: which working set is the active one and its masks,
+		/// and what the VT server is doing.
+		/// @returns The payload of the VT status message
+		std::array<std::uint8_t, CAN_DATA_LENGTH> get_status_message() const;
+
+		/// @brief Sends the VT status message when it is due (ISO 11783-6 G.2): when the active working set,
+		/// its masks or the learn mode change, and once per second, up to five times per second.
+		/// Call it as often as possible, but not while a command is being executed.
 		/// @returns true if the message was sent, otherwise false
-		bool send_status_message() const;
+		bool update_status_message();
+
+		/// @brief Tells if the operator can see the active mask. If not, the VT status message reports that no working set owns the VT.
+		/// @returns true if the active mask is at least partially visible
+		virtual bool get_is_active_mask_visible() const;
 
 		/// @brief Sends the list of objects that the server supports to a client, usually in
 		/// response to a "get supported objects" message, which is used by a client.
@@ -990,6 +1011,7 @@ namespace isobus
 		std::map<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, bool> managedWorkingSetIopLoadStateMap; ///< A map to hold the IOP load state per session
 		std::shared_ptr<VirtualTerminalServerManagedWorkingSet> activeWorkingSet; ///< The active working set
 		std::uint32_t statusMessageTimestamp_ms = 0; ///< The timestamp of the last status message sent
+		std::array<std::uint8_t, CAN_DATA_LENGTH> lastStatusMessage = { 0 }; ///< The last status message sent
 		std::uint16_t activeWorkingSetDataMaskObjectID = NULL_OBJECT_ID; ///< The object ID of the active working set's data mask
 		std::uint16_t activeWorkingSetSoftkeyMaskObjectID = NULL_OBJECT_ID; ///< The object ID of the active working set's soft key mask
 		std::uint8_t activeWorkingSetMasterAddress = NULL_CAN_ADDRESS; ///< The address of the active working set's master
@@ -1022,7 +1044,7 @@ namespace isobus
 		mutable std::mutex pendingActivationMutex;
 		mutable std::vector<std::uint64_t> unexpectedlyDisconnectedWorkingSets;
 		std::uint8_t busyCodesBitfield = 0; ///< The busy codes bitfield
-		std::uint8_t currentCommandFunctionCode = 0; ///< The current command function code being processed
+		std::uint8_t currentCommandFunctionCode = 0xFF; ///< The function code of the command that the status message reports in progress, 0xFF if none
 		std::uint8_t macroExecutionDepth = 0;
 		bool macroExecutionFailed = false;
 		bool initialized = false; ///< True if the server has been initialized, otherwise false

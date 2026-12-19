@@ -3844,24 +3844,62 @@ namespace isobus
 		  buffer.data(), buffer.size(), serverInternalControlFunction, destination, get_priority());
 	}
 
-	bool VirtualTerminalServer::send_status_message() const
+	std::array<std::uint8_t, CAN_DATA_LENGTH> VirtualTerminalServer::get_status_message() const
 	{
-		std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = { 0 };
+		const bool owned = get_is_active_mask_visible();
+		const std::uint16_t maskID = owned ? activeWorkingSetDataMaskObjectID : NULL_OBJECT_ID;
+		const std::uint16_t softKeyMaskID = owned ? activeWorkingSetSoftkeyMaskObjectID : NULL_OBJECT_ID;
+		std::uint8_t busyCodes = busyCodesBitfield;
 
-		buffer[0] = static_cast<std::uint8_t>(Function::VTStatusMessage);
-		buffer[1] = activeWorkingSetMasterAddress;
-		buffer[2] = get_low_byte(activeWorkingSetDataMaskObjectID);
-		buffer[3] = get_high_byte(activeWorkingSetDataMaskObjectID);
-		buffer[4] = get_low_byte(activeWorkingSetSoftkeyMaskObjectID);
-		buffer[5] = get_high_byte(activeWorkingSetSoftkeyMaskObjectID);
-		buffer[6] = busyCodesBitfield;
-		buffer[7] = currentCommandFunctionCode;
-		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
-		                                                      buffer.data(),
-		                                                      CAN_DATA_LENGTH,
-		                                                      serverInternalControlFunction,
-		                                                      nullptr,
-		                                                      get_priority());
+		if (std::any_of(managedWorkingSetList.begin(), managedWorkingSetList.end(), [](const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet) {
+			    using State = VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState;
+			    const auto state = workingSet->get_object_pool_processing_state();
+			    return (State::Running == state) || (State::Success == state) || (State::Fail == state);
+		    }))
+		{
+			busyCodes |= static_cast<std::uint8_t>(BusyCode::ParsingObjectPool);
+		}
+		if ((!managedWorkingSetList.empty()) && (!get_is_enough_memory_for_pool(nullptr, 1)))
+		{
+			busyCodes |= static_cast<std::uint8_t>(BusyCode::OutOfMemory);
+		}
+		return { static_cast<std::uint8_t>(Function::VTStatusMessage),
+			       owned ? activeWorkingSetMasterAddress : NULL_CAN_ADDRESS,
+			       get_low_byte(maskID),
+			       get_high_byte(maskID),
+			       get_low_byte(softKeyMaskID),
+			       get_high_byte(softKeyMaskID),
+			       busyCodes,
+			       currentCommandFunctionCode };
+	}
+
+	bool VirtualTerminalServer::update_status_message()
+	{
+		constexpr std::uint32_t PERIOD_MS = 1000;
+		constexpr std::uint32_t MINIMUM_PERIOD_MS = 200;
+		constexpr std::uint8_t LEARN_MODE = static_cast<std::uint8_t>(BusyCode::AuxiliaryLearnMode);
+		const auto status = get_status_message();
+		const bool changed = (!std::equal(status.begin(), status.begin() + 6, lastStatusMessage.begin())) ||
+		  ((status[6] & LEARN_MODE) != (lastStatusMessage[6] & LEARN_MODE));
+
+		if ((!SystemTiming::time_expired_ms(statusMessageTimestamp_ms, changed ? MINIMUM_PERIOD_MS : PERIOD_MS)) ||
+		    (!CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		                                                     status.data(),
+		                                                     CAN_DATA_LENGTH,
+		                                                     serverInternalControlFunction,
+		                                                     nullptr,
+		                                                     get_priority())))
+		{
+			return false;
+		}
+		lastStatusMessage = status;
+		statusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
+		return true;
+	}
+
+	bool VirtualTerminalServer::get_is_active_mask_visible() const
+	{
+		return true;
 	}
 
 	bool VirtualTerminalServer::send_supported_objects(std::shared_ptr<ControlFunction> destination) const
@@ -4301,11 +4339,7 @@ namespace isobus
 	{
 		update_auxiliary_assignments();
 		update_activation_transactions();
-		if ((isobus::SystemTiming::time_expired_ms(statusMessageTimestamp_ms, 1000)) &&
-		    (send_status_message()))
-		{
-			statusMessageTimestamp_ms = isobus::SystemTiming::get_timestamp_ms();
-		}
+		update_status_message();
 
 		for (const auto &ws : managedWorkingSetList)
 		{
