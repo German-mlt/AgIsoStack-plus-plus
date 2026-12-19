@@ -318,6 +318,120 @@ namespace isobus
 		return languageCommandInterface;
 	}
 
+	bool VirtualTerminalServer::get_is_input_object_enabled(const std::shared_ptr<VTObject> &object)
+	{
+		switch (object->get_object_type())
+		{
+			case VirtualTerminalObjectType::Button:
+				return !std::static_pointer_cast<Button>(object)->get_option(Button::Options::Disabled);
+			case VirtualTerminalObjectType::InputBoolean:
+				return std::static_pointer_cast<InputBoolean>(object)->get_enabled();
+			case VirtualTerminalObjectType::InputString:
+				return std::static_pointer_cast<InputString>(object)->get_enabled();
+			case VirtualTerminalObjectType::InputList:
+				return std::static_pointer_cast<InputList>(object)->get_option(InputList::Options::Enabled);
+			case VirtualTerminalObjectType::InputNumber:
+				return std::static_pointer_cast<InputNumber>(object)->get_option2(InputNumber::Options2::Enabled);
+			default:
+				return true;
+		}
+	}
+
+	std::shared_ptr<VirtualTerminalServerManagedWorkingSet> VirtualTerminalServer::get_working_set_with_open_input() const
+	{
+		const auto result = std::find_if(managedWorkingSetList.begin(), managedWorkingSetList.end(), [](const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet) {
+			return (nullptr != workingSet) && workingSet->get_is_object_open_for_input();
+		});
+		return (managedWorkingSetList.end() == result) ? nullptr : *result;
+	}
+
+	void VirtualTerminalServer::release_input_focus(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, bool abortedByVT)
+	{
+		const auto objectID = workingSet->get_object_focus();
+		if (NULL_OBJECT_ID == objectID)
+		{
+			return;
+		}
+		const bool wasOpenForInput = workingSet->get_is_object_open_for_input();
+		const auto object = workingSet->get_object_by_id(objectID);
+		workingSet->set_object_focus(NULL_OBJECT_ID);
+		if (wasOpenForInput && abortedByVT)
+		{
+			send_escape_message(objectID, workingSet->get_control_function());
+		}
+		send_select_input_object_message(objectID, false, false, workingSet->get_control_function());
+		onFocusObjectEventDispatcher.call(workingSet, NULL_OBJECT_ID, false);
+		if (nullptr != object)
+		{
+			if (wasOpenForInput)
+			{
+				process_macro(object, EventID::OnESC, object->get_object_type(), workingSet);
+			}
+			process_macro(object, EventID::OnInputFieldDeselection, object->get_object_type(), workingSet);
+		}
+	}
+
+	std::uint8_t VirtualTerminalServer::get_select_input_object_error(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t objectID, std::uint8_t option) const
+	{
+		const auto errorBit = [](SelectInputObjectErrorBit bit) { return get_bit(static_cast<std::uint8_t>(bit)); };
+		if (get_version() < VTVersion::Version4)
+		{
+			option = 0xFF; // F.6: reserved before version 4, the command only sets the focus.
+		}
+
+		if (NULL_OBJECT_ID != objectID)
+		{
+			const auto object = workingSet->get_object_by_id(objectID);
+			if (nullptr == object)
+			{
+				return errorBit(SelectInputObjectErrorBit::InvalidObjectID);
+			}
+			if (!get_is_input_object_enabled(object))
+			{
+				return errorBit(SelectInputObjectErrorBit::ObjectIsDisabled);
+			}
+			if ((workingSet != activeWorkingSet) || (!object_is_on_active_mask(objectID, workingSet)))
+			{
+				return errorBit(SelectInputObjectErrorBit::ObjectIsNotOnTheActiveMaskOrIsInAHiddenContainer);
+			}
+			switch (object->get_object_type())
+			{
+				case VirtualTerminalObjectType::Button:
+				case VirtualTerminalObjectType::Key:
+				{
+					if (get_version() < VTVersion::Version4)
+					{
+						return errorBit(SelectInputObjectErrorBit::AnyOtherError);
+					}
+					if (0 == option)
+					{
+						return errorBit(SelectInputObjectErrorBit::InvalidOptionValue);
+					}
+				}
+				break;
+
+				case VirtualTerminalObjectType::InputBoolean:
+				case VirtualTerminalObjectType::InputNumber:
+				case VirtualTerminalObjectType::InputString:
+				case VirtualTerminalObjectType::InputList:
+					break;
+
+				default:
+					return errorBit(SelectInputObjectErrorBit::AnyOtherError);
+			}
+		}
+		if ((0xFF != option) && ((0 != option) || (NULL_OBJECT_ID == objectID)))
+		{
+			return errorBit(SelectInputObjectErrorBit::InvalidOptionValue);
+		}
+		const auto editing = get_working_set_with_open_input();
+		if (operatorHoldsKey || ((nullptr != editing) && ((editing != workingSet) || (editing->get_object_focus() != objectID))))
+		{
+			return errorBit(SelectInputObjectErrorBit::CouldNotCompleteAnotherFieldIsBeingModified);
+		}
+		return 0;
+	}
+
 	void VirtualTerminalServer::set_active_working_set(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t activeMaskObjectID)
 	{
 		activeWorkingSet = workingSet;
@@ -1392,8 +1506,14 @@ namespace isobus
 			{
 				auto objectId = get_little_endian_uint16(data, 1);
 				auto lTargetObject = managedWorkingSet->get_object_by_id(objectId);
+				const bool losesFocus = (0 == data[3]) && (nullptr != lTargetObject) && (managedWorkingSet->get_object_focus() == objectId);
 
-				if (nullptr != lTargetObject)
+				if (losesFocus && managedWorkingSet->get_is_object_open_for_input())
+				{
+					// Table 5: it stays enabled and keeps the focus.
+					send_enable_disable_object_response(objectId, get_bit(static_cast<std::uint8_t>(EnableDisableObjectErrorBit::CouldNotCompleteTheInputObjectIsCurrentlyBeingModified)), false, message.get_source_control_function());
+				}
+				else if (nullptr != lTargetObject)
 				{
 					if (data[3] <= 1)
 					{
@@ -1453,6 +1573,10 @@ namespace isobus
 								send_enable_disable_object_response(objectId, get_bit(static_cast<std::uint8_t>(EnableDisableObjectErrorBit::InvalidObjectID)), (0 != data[3]), message.get_source_control_function());
 							}
 							break;
+						}
+						if (losesFocus)
+						{
+							release_input_focus(managedWorkingSet, false);
 						}
 					}
 					else
@@ -2286,119 +2410,39 @@ namespace isobus
 
 			case Function::SelectInputObjectCommand:
 			{
-				auto objectID = get_little_endian_uint16(data, 1);
-				if (NULL_OBJECT_ID == objectID)
+				const auto objectID = get_little_endian_uint16(data, 1);
+				const auto error = get_select_input_object_error(managedWorkingSet, objectID, data[3]);
+
+				if (0 != error)
 				{
-					if (0xFF == data[3])
-					{
-						managedWorkingSet->set_object_focus(NULL_OBJECT_ID);
-						onFocusObjectEventDispatcher.call(managedWorkingSet, NULL_OBJECT_ID, false);
-						send_select_input_object_response(objectID, 0, SelectInputObjectResponse::ObjectIsNotSelectedOrIsNullOrError, message.get_source_control_function());
-					}
-					else send_select_input_object_response(objectID, get_bit(static_cast<std::uint8_t>(SelectInputObjectErrorBit::InvalidOptionValue)), SelectInputObjectResponse::ObjectIsNotSelectedOrIsNullOrError, message.get_source_control_function());
+					LOG_WARNING("[VT Server]: Client %u select input object %u failed, error %u", managedWorkingSet->get_control_function()->get_address(), objectID, error);
+					send_select_input_object_response(objectID, error, SelectInputObjectResponse::ObjectIsNotSelectedOrIsNullOrError, message.get_source_control_function());
 					break;
 				}
-				auto targetObject = managedWorkingSet->get_object_by_id(objectID);
 
-				if (nullptr != targetObject)
+				const auto previousID = managedWorkingSet->get_object_focus();
+				const auto previous = managedWorkingSet->get_object_by_id(previousID);
+				const auto targetObject = managedWorkingSet->get_object_by_id(objectID);
+				// Input Boolean is toggled by the operator in a single action, so it is never open for input.
+				const bool openForInput = ((previousID == objectID) && managedWorkingSet->get_is_object_open_for_input()) ||
+				  ((0 == data[3]) && (get_version() >= VTVersion::Version4) &&
+				   (VirtualTerminalObjectType::InputBoolean != targetObject->get_object_type()));
+				managedWorkingSet->set_object_focus(objectID, openForInput);
+				LOG_DEBUG("[VT Server]: Client %u select input object %u, open for input: %u", managedWorkingSet->get_control_function()->get_address(), objectID, static_cast<unsigned>(openForInput));
+				onFocusObjectEventDispatcher.call(managedWorkingSet, objectID, openForInput);
+				send_select_input_object_response(objectID, 0, (nullptr == targetObject) ? SelectInputObjectResponse::ObjectIsNotSelectedOrIsNullOrError : (openForInput ? SelectInputObjectResponse::ObjectIsOpenedForEdit : SelectInputObjectResponse::ObjectIsSelected), message.get_source_control_function());
+
+				// H.8: the client asked for the change, so it gets no VT Select Input Object message.
+				if (previousID != objectID)
 				{
-					bool disabled = false;
-					switch (targetObject->get_object_type())
+					if (nullptr != previous)
 					{
-						case VirtualTerminalObjectType::Button: disabled = std::static_pointer_cast<Button>(targetObject)->get_option(Button::Options::Disabled); break;
-						case VirtualTerminalObjectType::InputBoolean: disabled = !std::static_pointer_cast<InputBoolean>(targetObject)->get_enabled(); break;
-						case VirtualTerminalObjectType::InputString: disabled = !std::static_pointer_cast<InputString>(targetObject)->get_enabled(); break;
-						case VirtualTerminalObjectType::InputList: disabled = !std::static_pointer_cast<InputList>(targetObject)->get_option(InputList::Options::Enabled); break;
-						case VirtualTerminalObjectType::InputNumber: disabled = !std::static_pointer_cast<InputNumber>(targetObject)->get_option2(InputNumber::Options2::Enabled); break;
-						default: break;
+						process_macro(previous, EventID::OnInputFieldDeselection, previous->get_object_type(), managedWorkingSet);
 					}
-					if (disabled)
+					if (nullptr != targetObject)
 					{
-						send_select_input_object_response(objectID, get_bit(static_cast<std::uint8_t>(SelectInputObjectErrorBit::ObjectIsDisabled)), SelectInputObjectResponse::ObjectIsNotSelectedOrIsNullOrError, message.get_source_control_function());
-						break;
+						process_macro(targetObject, EventID::OnInputFieldSelection, targetObject->get_object_type(), managedWorkingSet);
 					}
-					if (!object_is_on_active_mask(objectID, managedWorkingSet))
-					{
-						send_select_input_object_response(objectID, get_bit(static_cast<std::uint8_t>(SelectInputObjectErrorBit::ObjectIsNotOnTheActiveMaskOrIsInAHiddenContainer)), SelectInputObjectResponse::ObjectIsNotSelectedOrIsNullOrError, message.get_source_control_function());
-						break;
-					}
-					switch (targetObject->get_object_type())
-					{
-						case VirtualTerminalObjectType::Button:
-						case VirtualTerminalObjectType::Key:
-						{
-							if (get_vt_version_byte(get_version()) > 3)
-							{
-								if (0 == data[3])
-								{
-									send_select_input_object_response(objectID, get_bit(static_cast<std::uint8_t>(SelectInputObjectErrorBit::InvalidOptionValue)), SelectInputObjectResponse::ObjectIsNotSelectedOrIsNullOrError, message.get_source_control_function());
-								}
-								else if (0xFF == data[3])
-								{
-									// This removes focus if the ID is NULL_OBJECT_ID, or sets focus if not
-									managedWorkingSet->set_object_focus(objectID);
-									LOG_DEBUG("[VT Server]: Client %u select input object %u", managedWorkingSet->get_control_function()->get_address(), objectID);
-									onFocusObjectEventDispatcher.call(managedWorkingSet, objectID, false);
-									send_select_input_object_response(objectID, 0, NULL_OBJECT_ID == objectID ? SelectInputObjectResponse::ObjectIsNotSelectedOrIsNullOrError : SelectInputObjectResponse::ObjectIsSelected, message.get_source_control_function());
-									process_macro(targetObject, NULL_OBJECT_ID == objectID ? EventID::OnInputFieldDeselection : EventID::OnInputFieldSelection, targetObject->get_object_type(), managedWorkingSet);
-								}
-								else
-								{
-									LOG_WARNING("[VT Server]: Client %u select input object command: Illegal option byte", managedWorkingSet->get_control_function()->get_address(), objectID);
-									send_select_input_object_response(objectID, get_bit(static_cast<std::uint8_t>(SelectInputObjectErrorBit::InvalidOptionValue)), SelectInputObjectResponse::ObjectIsNotSelectedOrIsNullOrError, message.get_source_control_function());
-								}
-							}
-							else
-							{
-								send_select_input_object_response(objectID, get_bit(static_cast<std::uint8_t>(SelectInputObjectErrorBit::AnyOtherError)), SelectInputObjectResponse::ObjectIsNotSelectedOrIsNullOrError, message.get_source_control_function());
-								LOG_WARNING("[VT Server]: Client %u select input object command: buttons and keys can only be selected when the server is version 4 or higher.", managedWorkingSet->get_control_function()->get_address(), objectID);
-							}
-						}
-						break;
-
-						case VirtualTerminalObjectType::InputBoolean:
-						case VirtualTerminalObjectType::InputNumber:
-						case VirtualTerminalObjectType::InputString:
-						case VirtualTerminalObjectType::InputList:
-						{
-							if (0 == data[3])
-							{
-								// 0 in Version 4+ means to activate the object for input
-								managedWorkingSet->set_object_focus(objectID, true);
-								LOG_DEBUG("[VT Server]: Client %u select input object %u and open for input", managedWorkingSet->get_control_function()->get_address(), objectID);
-								onFocusObjectEventDispatcher.call(managedWorkingSet, objectID, true);
-								send_select_input_object_response(objectID, 0, NULL_OBJECT_ID == objectID ? SelectInputObjectResponse::ObjectIsNotSelectedOrIsNullOrError : SelectInputObjectResponse::ObjectIsOpenedForEdit, message.get_source_control_function());
-								process_macro(targetObject, NULL_OBJECT_ID == objectID ? EventID::OnInputFieldDeselection : EventID::OnInputFieldSelection, targetObject->get_object_type(), managedWorkingSet);
-							}
-							else if (0xFF == data[3])
-							{
-								// This removes focus if the ID is NULL_OBJECT_ID, or sets focus if not
-								managedWorkingSet->set_object_focus(objectID);
-								LOG_DEBUG("[VT Server]: Client %u select input object %u", managedWorkingSet->get_control_function()->get_address(), objectID);
-								onFocusObjectEventDispatcher.call(managedWorkingSet, objectID, false);
-								send_select_input_object_response(objectID, 0, NULL_OBJECT_ID == objectID ? SelectInputObjectResponse::ObjectIsNotSelectedOrIsNullOrError : SelectInputObjectResponse::ObjectIsSelected, message.get_source_control_function());
-								process_macro(targetObject, NULL_OBJECT_ID == objectID ? EventID::OnInputFieldDeselection : EventID::OnInputFieldSelection, targetObject->get_object_type(), managedWorkingSet);
-							}
-							else
-							{
-								LOG_WARNING("[VT Server]: Client %u select input object command: Illegal option byte", managedWorkingSet->get_control_function()->get_address(), objectID);
-								send_select_input_object_response(objectID, get_bit(static_cast<std::uint8_t>(SelectInputObjectErrorBit::InvalidOptionValue)), SelectInputObjectResponse::ObjectIsNotSelectedOrIsNullOrError, message.get_source_control_function());
-							}
-						}
-						break;
-
-						default:
-						{
-							LOG_WARNING("[VT Server]: Client %u select input object command: invalid object type", managedWorkingSet->get_control_function()->get_address(), objectID);
-							send_select_input_object_response(objectID, get_bit(static_cast<std::uint8_t>(SelectInputObjectErrorBit::AnyOtherError)), SelectInputObjectResponse::ObjectIsNotSelectedOrIsNullOrError, message.get_source_control_function());
-						}
-						break;
-					}
-				}
-				else
-				{
-					send_select_input_object_response(objectID, get_bit(static_cast<std::uint8_t>(SelectInputObjectErrorBit::InvalidObjectID)), SelectInputObjectResponse::ObjectIsNotSelectedOrIsNullOrError, message.get_source_control_function());
-					LOG_WARNING("[VT Server]: Client %u select input object command: invalid object ID of %u", managedWorkingSet->get_control_function()->get_address(), objectID);
 				}
 			}
 			break;
@@ -2822,14 +2866,8 @@ namespace isobus
 					break;
 				}
 
-				auto focusedObject = managedWorkingSet->get_object_by_id(focusedObjectID);
-				managedWorkingSet->set_object_focus(NULL_OBJECT_ID);
-				onFocusObjectEventDispatcher.call(managedWorkingSet, NULL_OBJECT_ID, false);
-				if (nullptr != focusedObject)
-				{
-					process_macro(focusedObject, EventID::OnESC, focusedObject->get_object_type(), managedWorkingSet);
-				}
 				send_esc_response(focusedObjectID, 0, message.get_source_control_function());
+				release_input_focus(managedWorkingSet, false);
 			}
 			break;
 

@@ -316,6 +316,28 @@ namespace isobus
 
 		//------------ Optional functions you can override --------------------
 
+		/// @brief Tells if an input object or a button accepts the operator's input
+		/// @param[in] object The object, must not be null
+		/// @returns false if the object is disabled, true otherwise and for any other type of object
+		static bool get_is_input_object_enabled(const std::shared_ptr<VTObject> &object);
+
+		/// @brief Returns the Working Set whose input object is open for input, there is one at most
+		/// @returns The Working Set whose input object is open for input, or nullptr
+		std::shared_ptr<VirtualTerminalServerManagedWorkingSet> get_working_set_with_open_input() const;
+
+		/// @brief Takes the focus away from the object that has it and tells the client (ISO 11783-6 Table 5).
+		/// If it was open for input, the input is aborted.
+		/// @param[in] workingSet The Working Set that owns the object
+		/// @param[in] abortedByVT true to report an aborted input with a VT ESC message, false if it was the client who sent ESC
+		void release_input_focus(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, bool abortedByVT);
+
+		/// @brief Validates a Select Input Object command (ISO 11783-6 F.6)
+		/// @param[in] workingSet The Working Set that sent the command
+		/// @param[in] objectID The object to select, or the NULL object ID
+		/// @param[in] option The option byte of the command
+		/// @returns The error bits of the response (F.7), 0 if the command is valid
+		std::uint8_t get_select_input_object_error(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t objectID, std::uint8_t option) const;
+
 		/// @brief This function is called to make a Working Set active because the active one asked for it
 		/// with a valid Select Active Working Set command (ISO 11783-6 F.64)
 		/// @param[in] workingSet The Working Set to activate
@@ -956,6 +978,7 @@ namespace isobus
 
 		static constexpr std::uint8_t VERSION_LABEL_LENGTH = 7; ///< The length of a standard object pool version label
 
+		bool operatorHoldsKey = false; ///< The operator holds a soft key or a button, see F.7 bit 3
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> onRepaintEventDispatcher; ///< Event dispatcher for repaint events
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, std::uint16_t> onChangeActiveMaskEventDispatcher; ///< Event dispatcher for active data/alarm mask change events
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, std::uint16_t> onChangeActiveSoftKeyMaskEventDispatcher; ///< Event dispatcher for active softkey mask change events
