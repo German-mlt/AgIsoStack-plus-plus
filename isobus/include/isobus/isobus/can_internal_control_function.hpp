@@ -42,6 +42,7 @@ namespace isobus
 			SendReclaimAddressOnRequest, ///< An ECU requested address claim, inform the bus of our current address
 			UnableToClaim, ///< Unable to claim an address
 			AddressClaimingComplete, ///< Address claiming is complete and we have an address
+			SendCannotClaim, ///< No address to claim, tell it after the RTxD
 			WaitForArbitraryClaimRetry ///< An arbitrary claim could not be sent (bus error), retry after the RTxD
 		};
 
@@ -65,6 +66,13 @@ namespace isobus
 		/// the network manager if the ICF is registered there.
 		/// @returns true if the address of internal control function has changed, otherwise false
 		bool update_address_claiming();
+
+		/// @brief Tells if this control function may send messages other than the ones of the address claim
+		/// @details That is 250 ms after it claimed its address, if no other claim contended for it
+		/// (ISO 11783-5:2019 4.4.2.3 and 4.5.2 d). This is also when its address is worth storing, to be
+		/// used as its preferred address at the next power-up (4.3.3.4).
+		/// @returns true if the address was claimed successfully, otherwise false
+		bool get_address_claim_confirmed() const;
 
 		/// @brief Returns the preferred address of the internal control function
 		/// @returns The preferred address
@@ -114,6 +122,11 @@ namespace isobus
 		/// @param[in] commandedAddress The address to attempt to claim
 		void process_commanded_address(std::uint8_t commandedAddress);
 
+		/// @brief Claims an address that this control function did not have until now
+		/// @param[in] addressToClaim The address to claim
+		/// @returns true if the claim was sent, otherwise false
+		bool send_new_address_claim(std::uint8_t addressToClaim);
+
 		/// @brief Setter for the state
 		/// @param[in] value The new state
 		void set_current_state(State value);
@@ -126,10 +139,13 @@ namespace isobus
 
 		static constexpr std::uint32_t ADDRESS_CONTENTION_TIME_MS = 250; ///< The time in milliseconds to wait for address contention
 		static constexpr std::uint8_t ARBITRATION_STARTING_ADDRESS = 128; ///< The starting address for claim arbitration as defined by ISO 11783-5
+		static constexpr std::uint8_t ARBITRATION_LAST_ADDRESS = 247; ///< The last address a self-configurable control function may use as defined by ISO 11783-5
 
 		State state = State::None; ///< The current state of the internal control function
 		std::uint32_t stateChangeTimestamp_ms = 0; ///< A timestamp in milliseconds used for timing the address claiming process
+		std::uint32_t claimTimestamp_ms = 0; ///< When the current address was claimed for the first time, in milliseconds
 		std::uint8_t preferredAddress; ///< The address we'd prefer to claim as (we may not get it)
+		std::uint8_t initialAddress; ///< The preferred address this control function was created with
 		std::uint8_t randomClaimDelay_ms; ///< The random delay before claiming an address as required by the ISO11783 standard
 		EventDispatcher<std::uint8_t> addressClaimedDispatcher; ///< The event dispatcher for when an address is claimed
 	};

@@ -60,7 +60,12 @@ TEST_F(AddressClaimTest, AddressClaim_PartneredClaim)
 	const isobus::NAMEFilter filterFirst(NAME::NAMEParameters::FunctionCode, static_cast<std::uint8_t>(NAME::Function::CabClimateControl));
 	auto secondPartneredFirstEcu = CANNetworkManager::CANNetwork.create_partnered_control_function(1, { filterFirst });
 
-	time_source.update_for_ms(500);
+	for (int i = 0; i < 700; i++)
+	{
+		// The two channels exchange frames through their receive threads, which run in real time
+		time_source.update_for_ms(1);
+		std::this_thread::sleep_for(std::chrono::microseconds(200));
+	}
 	EXPECT_TRUE(firstInternalECU->get_address_valid());
 	EXPECT_TRUE(secondInternalECU2->get_address_valid());
 	EXPECT_TRUE(firstPartneredSecondECU->get_address_valid());
@@ -210,9 +215,10 @@ TEST_F(AddressClaimTest, PreferredAddressContention)
 
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 
-	// Verify an internal control function with lower name wins its address
+	// Verify an internal control function with lower name, that can only use this address, wins it.
+	// One that can use another address leaves it (see address_and_request_tests.cpp).
 	isobus::NAME secondName(0);
-	secondName.set_arbitrary_address_capable(true);
+	secondName.set_arbitrary_address_capable(false);
 	secondName.set_industry_group(0);
 	secondName.set_device_class(0);
 	secondName.set_function_code(static_cast<std::uint8_t>(isobus::NAME::Function::Engine));
