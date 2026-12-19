@@ -730,6 +730,17 @@ namespace isobus
 		/// @returns True if the function was recognized, otherwise false
 		bool process_connection_dependent_messages(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> managedWorkingSet);
 
+		/// @brief The members that a working set master announced (ISO 11783-7, Working Set Master and Working Set Member)
+		struct AnnouncedWorkingSet
+		{
+			std::uint8_t memberCount; ///< Members of the working set, including the master
+			std::vector<NAME> members; ///< The NAMEs of the members, without the master
+		};
+
+		/// @brief Gives a connected working set the members that its master announced
+		/// @param[in] workingSet The working set
+		void set_announced_members(VirtualTerminalServerManagedWorkingSet &workingSet) const;
+
 		/// @brief Processes a CAN message from any VT client
 		/// @param[in] message The CAN message being received
 		/// @param[in] parent A context variable to find the relevant VT server class
@@ -964,6 +975,18 @@ namespace isobus
 		/// @returns true if the active mask is at least partially visible
 		virtual bool get_is_active_mask_visible() const;
 
+		/// @brief Called when a working set answers that its objects are shown or hidden (ISO 11783-6 H.21)
+		/// @param[in] workingSet The working set
+		/// @param[in] firstObjectID The first object, a data mask, a window mask or a key group
+		/// @param[in] firstShown The state of the first object according to the working set
+		/// @param[in] secondObjectID The second object, or NULL_OBJECT_ID
+		/// @param[in] secondShown The state of the second object according to the working set
+		virtual void on_user_layout_response(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet,
+		                                     std::uint16_t firstObjectID,
+		                                     bool firstShown,
+		                                     std::uint16_t secondObjectID,
+		                                     bool secondShown);
+
 		/// @brief Sends the list of objects that the server supports to a client, usually in
 		/// response to a "get supported objects" message, which is used by a client.
 		/// @param[in] destination The control function to send the message to
@@ -1060,6 +1083,7 @@ namespace isobus
 		mutable std::vector<PendingActivation> pendingActivations;
 		mutable std::mutex pendingActivationMutex;
 		mutable std::vector<std::uint64_t> unexpectedlyDisconnectedWorkingSets;
+		std::map<std::uint64_t, AnnouncedWorkingSet> announcedWorkingSets; ///< What each master announced, by its NAME
 		std::uint8_t busyCodesBitfield = 0; ///< The busy codes bitfield
 		std::uint8_t currentCommandFunctionCode = 0xFF; ///< The function code of the command that the status message reports in progress, 0xFF if none
 		std::uint8_t macroExecutionDepth = 0;

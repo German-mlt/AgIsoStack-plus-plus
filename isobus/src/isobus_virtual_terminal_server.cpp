@@ -509,6 +509,7 @@ namespace isobus
                 ws->set_parse_policy(objectPoolParsePolicy);
                 ws->set_version(2);
                 ws->set_working_set_maintenance_message_timestamp_ms(SystemTiming::get_timestamp_ms());
+                set_announced_members(*ws);
                 managedWorkingSetList.push_back(ws);
                 return true;
             }
@@ -523,6 +524,7 @@ namespace isobus
 				// a freshly received initiating maintenance message as expired.
 				workingSet->set_working_set_maintenance_message_timestamp_ms(SystemTiming::get_timestamp_ms());
 				workingSet->set_version(data[2]);
+				set_announced_members(*workingSet);
 
 				LOG_INFO("[VT Server]: Client %u initiated working set maintenance messages with version %u", workingSet->get_control_function()->get_address(), data[2]);
 				if (data[2] > get_vt_version_byte(get_version()))
@@ -740,8 +742,9 @@ namespace isobus
 			    data[idOffset] != pending.data[idOffset] || data[idOffset + 1] != pending.data[idOffset + 1]) return false;
 			if (data[0] <= 1 && (data.size() < 7 || pending.data.size() < 7 ||
 			    !std::equal(data.begin() + 1, data.begin() + 7, pending.data.begin() + 1))) return false;
+			// H.21: the states may differ, a working set that does not update an inactive mask answers "hidden".
 			if (data[0] == 9 && (data.size() < 7 || pending.data.size() < 7 ||
-			    !std::equal(data.begin() + 1, data.begin() + 7, pending.data.begin() + 1))) return false;
+			    data[4] != pending.data[4] || data[5] != pending.data[5])) return false;
 			if (data[0] == 3 && (data.size() < 5 || pending.data.size() < 5 ||
 			    data[3] != pending.data[3] || data[4] != pending.data[4])) return false;
 			if (data[0] == 5 && (data.size() < 8 || pending.data.size() < 8 ||
@@ -2861,9 +2864,19 @@ namespace isobus
 			case Function::VTChangeActiveMaskMessage:
 			case Function::VTChangeStringValueMessage:
 			case Function::VTControlAudioSignalTerminationMessage:
+			{
+				acknowledge_activation(message);
+			}
+			break;
+
 			case Function::VTOnUserLayoutHideShowMessage:
 			{
 				acknowledge_activation(message);
+				on_user_layout_response(managedWorkingSet,
+				                        get_little_endian_uint16(data, 1),
+				                        0 != (data[3] & 0x01U),
+				                        get_little_endian_uint16(data, 4),
+				                        0 != (data[6] & 0x01U));
 			}
 			break;
 
@@ -2878,7 +2891,6 @@ namespace isobus
 	{
 		switch (function)
 		{
-			case Function::GetMemoryMessage:
 			case Function::ObjectPoolTransferMessage:
 			case Function::EndOfObjectPoolMessage:
 			case Function::GetVersionsMessage:
@@ -2976,27 +2988,39 @@ namespace isobus
 		auto server = static_cast<VirtualTerminalServer *>(parent);
 		if (!server || !message.get_source_control_function() || message.get_data_length() != CAN_DATA_LENGTH) return;
 		const auto pgn = message.get_identifier().get_parameter_group_number();
-		auto workingSet = std::find_if(server->managedWorkingSetList.begin(), server->managedWorkingSetList.end(),
-		                               [&message](const auto &candidate) { return candidate->is_master(message.get_source_control_function()); });
+		const auto &master = message.get_source_control_function();
+
+		// 4.6.6.2: the master identifies its members before the first maintenance message, and possibly for another
+		// purpose than the VT. They are kept apart from the connection, which starts with the maintenance message.
 		if (pgn == static_cast<std::uint32_t>(CANLibParameterGroupNumber::WorkingSetMaster))
 		{
 			const auto count = message.get_uint8_at(0);
 			if (count == 0) return;
-			if (workingSet == server->managedWorkingSetList.end())
-			{
-				server->managedWorkingSetList.emplace_back(std::make_shared<VirtualTerminalServerManagedWorkingSet>(message.get_source_control_function()));
-				workingSet = std::prev(server->managedWorkingSetList.end());
-				(*workingSet)->set_parse_policy(server->objectPoolParsePolicy);
-			}
-			(*workingSet)->configure_members(count);
+			server->announcedWorkingSets[master->get_NAME().get_full_name()] = { count, {} };
 		}
-		else if ((pgn == static_cast<std::uint32_t>(CANLibParameterGroupNumber::WorkingSetMember)) &&
-		         (workingSet != server->managedWorkingSetList.end()))
+		else if (pgn == static_cast<std::uint32_t>(CANLibParameterGroupNumber::WorkingSetMember))
 		{
+			const auto announced = server->announcedWorkingSets.find(master->get_NAME().get_full_name());
+			if (announced == server->announcedWorkingSets.end()) return;
 			std::uint64_t rawName = 0;
 			for (std::uint8_t index = 0; index < 8; ++index)
 				rawName |= static_cast<std::uint64_t>(message.get_uint8_at(index)) << (8 * index);
-			(*workingSet)->add_member(NAME(rawName));
+			announced->second.members.push_back(NAME(rawName));
+		}
+		for (const auto &workingSet : server->managedWorkingSetList)
+		{
+			if (workingSet->is_master(master)) server->set_announced_members(*workingSet);
+		}
+	}
+
+	void VirtualTerminalServer::set_announced_members(VirtualTerminalServerManagedWorkingSet &workingSet) const
+	{
+		const auto announced = announcedWorkingSets.find(workingSet.get_control_function()->get_NAME().get_full_name());
+		if (announced == announcedWorkingSets.end()) return;
+		workingSet.configure_members(announced->second.memberCount);
+		for (const auto &member : announced->second.members)
+		{
+			workingSet.add_member(member);
 		}
 	}
 
@@ -3021,8 +3045,8 @@ namespace isobus
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        source,
-			                                                        nullptr,
-			                                                        get_priority());
+			                                                        destination,
+			                                                        CANIdentifier::CANPriority::PriorityDefault6);
 		}
 		return retVal;
 	}
@@ -3859,6 +3883,10 @@ namespace isobus
 		lastStatusMessage = status;
 		statusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
 		return true;
+	}
+
+	void VirtualTerminalServer::on_user_layout_response(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &, std::uint16_t, bool, std::uint16_t, bool)
+	{
 	}
 
 	bool VirtualTerminalServer::get_is_active_mask_visible() const
