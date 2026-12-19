@@ -216,6 +216,12 @@ namespace isobus
 			}
 			break;
 
+			case VirtualTerminalObjectType::InputAttributes:
+			{
+				write_string(record, 5, std::static_pointer_cast<InputAttributes>(object)->get_validation_string(), record[4]);
+			}
+			break;
+
 			case VirtualTerminalObjectType::OutputPolygon:
 			{
 				const auto polygon = std::static_pointer_cast<OutputPolygon>(object);
