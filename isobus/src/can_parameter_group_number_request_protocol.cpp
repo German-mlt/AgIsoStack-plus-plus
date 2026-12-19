@@ -128,6 +128,44 @@ namespace isobus
 		return retVal;
 	}
 
+	void ParameterGroupNumberRequestProtocol::add_group_function(std::uint32_t pgn)
+	{
+		LOCK_GUARD(Mutex, pgnRequestMutex);
+		// Once per user: two clients share a control function while one replaces the other
+		groupFunctions.push_back(pgn);
+	}
+
+	void ParameterGroupNumberRequestProtocol::remove_group_function(std::uint32_t pgn)
+	{
+		LOCK_GUARD(Mutex, pgnRequestMutex);
+		const auto used = std::find(groupFunctions.begin(), groupFunctions.end(), pgn);
+		if (groupFunctions.end() != used)
+		{
+			groupFunctions.erase(used);
+		}
+	}
+
+	bool ParameterGroupNumberRequestProtocol::get_is_request_global() const
+	{
+		return requestGlobal;
+	}
+
+	bool ParameterGroupNumberRequestProtocol::is_group_function(std::uint32_t pgn) const
+	{
+		switch (pgn)
+		{
+			// Every control function uses these
+			case static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolConnectionManagement):
+			case static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolDataTransfer):
+			case static_cast<std::uint32_t>(CANLibParameterGroupNumber::ExtendedTransportProtocolConnectionManagement):
+			case static_cast<std::uint32_t>(CANLibParameterGroupNumber::ExtendedTransportProtocolDataTransfer):
+				return true;
+
+			default:
+				return groupFunctions.end() != std::find(groupFunctions.begin(), groupFunctions.end(), pgn);
+		}
+	}
+
 	std::size_t ParameterGroupNumberRequestProtocol::get_number_registered_pgn_request_callbacks() const
 	{
 		return pgnRequestCallbacks.size();
@@ -212,6 +250,7 @@ namespace isobus
 						std::uint32_t requestedPGN = message.get_uint24_at(0);
 
 						LOCK_GUARD(Mutex, pgnRequestMutex);
+						requestGlobal = (nullptr == message.get_destination_control_function());
 						for (const auto &pgnRequestCallback : pgnRequestCallbacks)
 						{
 							if (((pgnRequestCallback.pgn == requestedPGN) ||
@@ -235,7 +274,19 @@ namespace isobus
 							}
 						}
 
-						if ((!anyCallbackProcessed) && (nullptr != message.get_destination_control_function()))
+						if (static_cast<std::uint32_t>(CANLibParameterGroupNumber::AddressClaim) == requestedPGN)
+						{
+							// The answer is the address claim itself, sent to the global address by the internal
+							// control function (ISO 11783-3:2018 5.4.3 b and ISO 11783-5:2019 4.5.3)
+						}
+						else if ((!anyCallbackProcessed) && (nullptr != message.get_destination_control_function()) && is_group_function(requestedPGN))
+						{
+							// These PGNs are not sent on request. The answer tells that they are in use (ISO 11783-3:2018 5.4.6.1)
+							send_acknowledgement(AcknowledgementType::Positive,
+							                     requestedPGN,
+							                     message.get_source_control_function());
+						}
+						else if ((!anyCallbackProcessed) && (nullptr != message.get_destination_control_function()))
 						{
 							send_acknowledgement(AcknowledgementType::Negative,
 							                     requestedPGN,
@@ -287,7 +338,7 @@ namespace isobus
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        myControlFunction,
-			                                                        nullptr);
+			                                                        destination);
 		}
 		return retVal;
 	}

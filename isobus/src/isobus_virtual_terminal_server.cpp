@@ -8,6 +8,7 @@
 //================================================================================================
 #include "isobus/isobus/isobus_virtual_terminal_server.hpp"
 #include "isobus/isobus/can_general_parameter_group_numbers.hpp"
+#include "isobus/isobus/can_parameter_group_number_request_protocol.hpp"
 #include "isobus/isobus/can_message.hpp"
 #include "isobus/isobus/can_network_manager.hpp"
 #include "isobus/isobus/can_stack_logger.hpp"
@@ -146,6 +147,10 @@ namespace isobus
 			                                                                                       this);
 			CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::WorkingSetMaster), process_working_set_message, this);
 			CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::WorkingSetMember), process_working_set_message, this);
+			if (const auto requestProtocol = serverInternalControlFunction->get_pgn_request_protocol().lock())
+			{
+				requestProtocol->add_group_function(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU));
+			}
 			initialized = true;
 		}
 	}

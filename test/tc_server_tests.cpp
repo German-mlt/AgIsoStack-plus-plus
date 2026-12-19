@@ -897,7 +897,7 @@ TEST_F(TaskControllerServerTest, MessageEncoding)
 		EXPECT_EQ(0, testFrame.data[6]);
 		EXPECT_EQ(0, testFrame.data[7]);
 		EXPECT_EQ(8, testFrame.dataLength);
-		EXPECT_EQ(0x14CB8887, testFrame.identifier);
+		EXPECT_EQ(0x0CCB8887, testFrame.identifier); // Value has priority 3 (ISO 11783-10:2015 B.1)
 	}
 
 	// Test task status

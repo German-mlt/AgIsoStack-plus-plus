@@ -612,7 +612,9 @@ namespace isobus
 
 	void DiagnosticProtocol::on_address_violation(std::shared_ptr<InternalControlFunction> affectedControlFunction)
 	{
+		// Each control function reports its own address (ISO 11783-5:2019 4.4.4.3)
 		if ((nullptr != affectedControlFunction) &&
+		    (myControlFunction == affectedControlFunction) &&
 		    (!get_j1939_mode()) &&
 		    (BROADCAST_CAN_ADDRESS != affectedControlFunction->get_address()) &&
 		    (NULL_CAN_ADDRESS != affectedControlFunction->get_address()))
@@ -864,7 +866,10 @@ namespace isobus
 		                                                        static_cast<std::uint32_t>(buffer.size()),
 		                                                        myControlFunction,
 		                                                        request);
-		pendingRequests.erase(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUIdentificationInformation));
+		if (retVal)
+		{
+			pendingRequests.erase(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUIdentificationInformation));
+		}
 
 		return retVal;
 	}
@@ -884,7 +889,10 @@ namespace isobus
 		                                                        myControlFunction,
 		                                                        request);
 
-		pendingRequests.erase(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProductIdentification));
+		if (retVal)
+		{
+			pendingRequests.erase(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProductIdentification));
+		}
 
 		return retVal;
 	}
@@ -915,7 +923,10 @@ namespace isobus
 			                                                        myControlFunction,
 			                                                        request);
 
-			pendingRequests.erase(static_cast<std::uint32_t>(CANLibParameterGroupNumber::SoftwareIdentification));
+			if (retVal)
+			{
+				pendingRequests.erase(static_cast<std::uint32_t>(CANLibParameterGroupNumber::SoftwareIdentification));
+			}
 		}
 		return retVal;
 	}
@@ -1239,6 +1250,21 @@ namespace isobus
 		return retVal;
 	}
 
+	void DiagnosticProtocol::add_pending_request(std::uint32_t parameterGroupNumber, std::shared_ptr<ControlFunction> requestingControlFunction)
+	{
+		// The answer to a global request is global, with a BAM if it is long (ISO 11783-3:2018 5.4.3 a).
+		// So is the one to several control functions that ask for the same at once.
+		const auto requestProtocol = myControlFunction->get_pgn_request_protocol().lock();
+		const bool isGlobal = (nullptr != requestProtocol) && requestProtocol->get_is_request_global();
+		const auto pending = pendingRequests.find(parameterGroupNumber);
+
+		if (isGlobal || ((pendingRequests.end() != pending) && (pending->second != requestingControlFunction)))
+		{
+			requestingControlFunction = nullptr;
+		}
+		pendingRequests[parameterGroupNumber] = requestingControlFunction;
+	}
+
 	bool DiagnosticProtocol::process_parameter_group_number_request(std::uint32_t parameterGroupNumber,
 	                                                                std::shared_ptr<ControlFunction> requestingControlFunction,
 	                                                                bool &acknowledge,
@@ -1286,7 +1312,7 @@ namespace isobus
 
 				case static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProductIdentification):
 				{
-					pendingRequests.insert(make_pair(parameterGroupNumber, requestingControlFunction));
+					add_pending_request(parameterGroupNumber, requestingControlFunction);
 					txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::ProductIdentification));
 					retVal = true;
 				}
@@ -1301,7 +1327,7 @@ namespace isobus
 
 				case static_cast<std::uint32_t>(CANLibParameterGroupNumber::SoftwareIdentification):
 				{
-					pendingRequests.insert(make_pair(parameterGroupNumber, requestingControlFunction));
+					add_pending_request(parameterGroupNumber, requestingControlFunction);
 					txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::SoftwareIdentification));
 					retVal = true;
 				}
@@ -1309,7 +1335,7 @@ namespace isobus
 
 				case static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUIdentificationInformation):
 				{
-					pendingRequests.insert(make_pair(parameterGroupNumber, requestingControlFunction));
+					add_pending_request(parameterGroupNumber, requestingControlFunction);
 					txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::ECUIdentification));
 					retVal = true;
 				}

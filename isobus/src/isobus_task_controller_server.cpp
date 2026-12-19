@@ -11,6 +11,7 @@
 #include "isobus/isobus/isobus_task_controller_server.hpp"
 
 #include "isobus/isobus/can_general_parameter_group_numbers.hpp"
+#include "isobus/isobus/can_parameter_group_number_request_protocol.hpp"
 #include "isobus/isobus/can_network_manager.hpp"
 #include "isobus/isobus/can_stack_logger.hpp"
 #include "isobus/isobus/isobus_data_dictionary.hpp"
@@ -152,6 +153,10 @@ namespace isobus
 			languageCommandInterface.initialize();
 			CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProcessData), store_rx_message, this);
 			CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::WorkingSetMaster), store_rx_message, this);
+			if (const auto requestProtocol = serverControlFunction->get_pgn_request_protocol().lock())
+			{
+				requestProtocol->add_group_function(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProcessData));
+			}
 			initialized = true;
 		}
 	}
@@ -166,6 +171,10 @@ namespace isobus
 		if (initialized)
 		{
 			initialized = false;
+			if (const auto requestProtocol = serverControlFunction->get_pgn_request_protocol().lock())
+			{
+				requestProtocol->remove_group_function(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProcessData));
+			}
 			CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProcessData), store_rx_message, this);
 			CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::WorkingSetMaster), store_rx_message, this);
 		}
