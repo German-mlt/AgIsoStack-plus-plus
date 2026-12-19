@@ -19,6 +19,7 @@
 #include "isobus/utility/event_dispatcher.hpp"
 
 #include <array>
+#include <deque>
 #include <set>
 
 namespace isobus
@@ -220,7 +221,22 @@ namespace isobus
 		/// @param[in] macroEvent The event ID of the macro(s) to execute
 		/// @param[in] targetObjectType The type of object that the macro is defined for. Used to validate the object
 		/// @param[in] workingset The working set to execute the macro on
+		/// If another macro is being executed, it is executed after it (ISO 11783-6 4.6.11.4).
 		void process_macro(std::shared_ptr<isobus::VTObject> object, isobus::EventID macroEvent, isobus::VirtualTerminalObjectType targetObjectType, std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> workingset);
+
+		/// @brief Adds the macros of an event to the ones that wait for their turn, without executing them yet.
+		/// Use it when a single change causes several events, and then call run_queued_macros.
+		/// @param[in] object The object that has the event
+		/// @param[in] macroEvent The event
+		/// @param[in] workingSet The working set of the object
+		void queue_macros(const std::shared_ptr<VTObject> &object, EventID macroEvent, const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet);
+
+		/// @brief Executes the macros that wait for their turn, unless one is being executed
+		void run_queued_macros();
+
+		/// @brief Returns if a macro is being executed. Its commands are not answered on the bus (ISO 11783-6 4.6.11.4 g)
+		/// @returns True if a macro is being executed, otherwise false
+		bool get_is_executing_macro() const;
 
 		// ----------- Mandatory Functions you must implement -----------------------
 
@@ -480,9 +496,6 @@ namespace isobus
 		VirtualTerminalWorkingSetBase::ParsePolicy get_object_pool_parse_policy() const;
 
 	protected:
-		virtual void on_colour_table_changed(
-		  std::shared_ptr<VirtualTerminalServerManagedWorkingSet>,
-		  const std::array<VTColourVector, 256> &) {}
 		/// @brief Enumerates the bit indices of byte 7 in the End of Object Pool response (ISO 11783-6 C.2.5)
 		enum class ObjectPoolErrorBit : std::uint8_t
 		{
@@ -738,6 +751,10 @@ namespace isobus
 		/// instead want to manually affect the required changes in the object pool, that's fine too.
 		/// @param[in] message The macro to execute
 		void execute_macro_as_rx_message(const CANMessage &message);
+
+		/// @brief Called after each command of a macro, for the commands that the application handles by itself
+		/// @param[in] message The command
+		virtual void on_macro_command(const CANMessage &message);
 
 		/// @brief Executes a macro synchronously by object ID.
 		/// @param[in] objectIDOfMacro The object ID of the macro to execute
@@ -1171,6 +1188,9 @@ namespace isobus
 		std::map<std::uint64_t, AnnouncedWorkingSet> announcedWorkingSets; ///< What each master announced, by its NAME
 		std::uint8_t busyCodesBitfield = 0; ///< The busy codes bitfield
 		std::uint8_t currentCommandFunctionCode = 0xFF; ///< The function code of the command that the status message reports in progress, 0xFF if none
+		static constexpr std::size_t MAXIMUM_CHAINED_MACROS = 256; ///< Macros executed for one event before they are taken as a circular reference
+		std::deque<std::pair<std::weak_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t>> queuedMacros; ///< The macros that wait for their turn
+		bool runningQueuedMacros = false; ///< True while the waiting macros are being executed
 		std::uint8_t macroExecutionDepth = 0;
 		bool macroExecutionFailed = false;
 		bool initialized = false; ///< True if the server has been initialized, otherwise false

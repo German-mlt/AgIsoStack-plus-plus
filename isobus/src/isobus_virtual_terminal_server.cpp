@@ -584,7 +584,12 @@ namespace isobus
 		     ((message.get_data_length() > 5) && message.get_uint8_at(0) == static_cast<std::uint8_t>(Function::ChangeStringValueCommand))))
 		{
 			process_rx_message(message, this);
+			on_macro_command(message);
 		}
+	}
+
+	void VirtualTerminalServer::on_macro_command(const CANMessage &)
+	{
 	}
 
 	bool VirtualTerminalServer::get_is_enough_memory_to_store(std::size_t) const
@@ -637,7 +642,7 @@ namespace isobus
 				LOG_DEBUG("[VT Server]: Executing macro %u", macro->get_id());
 				retVal = true;
 
-				for (std::uint8_t j = 0; j < macro->get_number_of_commands(); j++)
+				for (std::uint16_t j = 0; j < macro->get_number_of_commands(); j++)
 				{
 					std::vector<std::uint8_t> commandPacket;
 
@@ -663,7 +668,9 @@ namespace isobus
 		}
 		--macroExecutionDepth;
 		if (!retVal) macroExecutionFailed = true;
-		return retVal && !macroExecutionFailed;
+		retVal = retVal && !macroExecutionFailed;
+		run_queued_macros(); // the ones that its commands triggered
+		return retVal;
 	}
 
 	CANIdentifier::CANPriority VirtualTerminalServer::get_priority() const
@@ -906,7 +913,7 @@ namespace isobus
 				buffer[4] = 0xFF; // Reserved
 				buffer[5] = get_supported_small_fonts_bitfield(); // Say we support all small fonts
 				buffer[6] = get_supported_large_fonts_bitfield(); // Say we support all large fonts
-				buffer[7] = 0x8F; // Support normal, bold, italic, proportional
+				buffer[7] = 0xFF; // Every style of Table B.46, with proportional fonts
 				CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 				                                               buffer.data(),
 				                                               CAN_DATA_LENGTH,
@@ -1397,6 +1404,24 @@ namespace isobus
 						}
 						break;
 
+						case VirtualTerminalObjectType::ScaledGraphic:
+						{
+							VTObject::AttributeError attributeError = VTObject::AttributeError::AnyOtherError;
+
+							if (lTargetObject->set_attribute(static_cast<std::uint8_t>(ScaledGraphic::AttributeName::Value), get_low_16_bits(value), managedWorkingSet->get_object_tree(), attributeError))
+							{
+								onRepaintEventDispatcher.call(managedWorkingSet);
+								send_change_numeric_value_response(objectId, 0, value, message.get_source_control_function());
+							}
+							else
+							{
+								send_change_numeric_value_response(objectId, get_bit(static_cast<std::uint8_t>(ChangeNumericValueErrorBit::InvalidValue)), value, message.get_source_control_function());
+								LOG_WARNING("[VT Server]: Client %u change numeric value: scaled graphic %u cannot show object %u", managedWorkingSet->get_control_function()->get_address(), objectId, get_low_16_bits(value));
+								logSuccess = false;
+							}
+						}
+						break;
+
 						case VirtualTerminalObjectType::ExternalObjectPointer:
 						{
 							std::uint16_t externalReferenceNAMEObjectIdD = get_little_endian_uint16(data, 4);
@@ -1444,7 +1469,11 @@ namespace isobus
 				auto objectId = get_little_endian_uint16(data, 1);
 				auto targetObject = managedWorkingSet->get_object_by_id(objectId);
 
-				if ((nullptr != targetObject) && (VirtualTerminalObjectType::Container == targetObject->get_object_type()))
+				if ((nullptr != targetObject) && (VirtualTerminalObjectType::Container == targetObject->get_object_type()) && (data[3] > 1))
+				{
+					send_hide_show_object_response(objectId, get_bit(static_cast<std::uint8_t>(HideShowObjectErrorBit::CommandError)), (0 != data[3]), message.get_source_control_function());
+				}
+				else if ((nullptr != targetObject) && (VirtualTerminalObjectType::Container == targetObject->get_object_type()))
 				{
 					std::static_pointer_cast<Container>(targetObject)->set_hidden(0 == data[3]);
 					send_hide_show_object_response(objectId, 0, (0 != data[3]), message.get_source_control_function());
@@ -1484,6 +1513,8 @@ namespace isobus
 				{
 					if (data[3] <= 1)
 					{
+						bool canBeEnabled = true;
+
 						switch (lTargetObject->get_object_type())
 						{
 							case VirtualTerminalObjectType::InputBoolean:
@@ -1537,6 +1568,7 @@ namespace isobus
 
 							default:
 							{
+								canBeEnabled = false;
 								send_enable_disable_object_response(objectId, get_bit(static_cast<std::uint8_t>(EnableDisableObjectErrorBit::InvalidObjectID)), (0 != data[3]), message.get_source_control_function());
 							}
 							break;
@@ -1544,6 +1576,10 @@ namespace isobus
 						if (losesFocus)
 						{
 							release_input_focus(managedWorkingSet, false);
+						}
+						if (canBeEnabled)
+						{
+							process_macro(lTargetObject, (0 != data[3]) ? EventID::OnEnable : EventID::OnDisable, lTargetObject->get_object_type(), managedWorkingSet);
 						}
 					}
 					else
@@ -1584,8 +1620,8 @@ namespace isobus
 						}
 						else
 						{
-							send_change_child_location_response(parentObjectId, objectID, get_bit(static_cast<std::uint8_t>(ChangeChildLocationorPositionErrorBit::TargetObjectDoesNotExistOrIsNotApplicable)), message.get_source_control_function());
-							LOG_WARNING("[VT Server]: Client %u change child location failed because the target object with ID %u isn't applicable", managedWorkingSet->get_control_function()->get_address(), objectID);
+							send_change_child_location_response(parentObjectId, objectID, get_bit(static_cast<std::uint8_t>(ChangeChildLocationorPositionErrorBit::ParentObjectDoesntExistOrIsNotAParentOfSpecifiedObject)), message.get_source_control_function());
+							LOG_WARNING("[VT Server]: Client %u change child location failed because object %u is not a child of object %u", managedWorkingSet->get_control_function()->get_address(), objectID, parentObjectId);
 						}
 					}
 					else
@@ -1619,7 +1655,10 @@ namespace isobus
 						const auto previousActiveMaskObjectId = std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask();
 						std::static_pointer_cast<WorkingSet>(workingSetObject)->set_active_mask(newActiveMaskObjectId);
 						send_change_active_mask_response(newActiveMaskObjectId, 0, message.get_source_control_function());
+						// Table B.1: the event of the working set comes before the ones of the masks that are hidden and shown
+						queue_macros(workingSetObject, EventID::OnChangeActiveMask, managedWorkingSet);
 						onChangeActiveMaskEventDispatcher.call(managedWorkingSet, previousActiveMaskObjectId, newActiveMaskObjectId);
+						run_queued_macros();
 						LOG_DEBUG("[VT Server]: Client %u changed active mask to object %u for working set object %u", managedWorkingSet->get_control_function()->get_address(), newActiveMaskObjectId, workingSetObjectId);
 					}
 					else
@@ -1730,6 +1769,7 @@ namespace isobus
 								send_change_string_value_response(objectIdToChange, 0, message.get_source_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
 								LOG_DEBUG("[VT Server]: Client %u change string value command for output string object %u. Value: " + newStringValue, managedWorkingSet->get_control_function()->get_address(), objectIdToChange);
+								process_macro(stringObject, EventID::OnChangeValue, stringObject->get_object_type(), managedWorkingSet);
 							}
 							break;
 
@@ -1744,6 +1784,7 @@ namespace isobus
 								send_change_string_value_response(objectIdToChange, 0, message.get_source_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
 								LOG_DEBUG("[VT Server]: Client %u change string value command for input string object %u. Value: " + newStringValue, managedWorkingSet->get_control_function()->get_address(), objectIdToChange);
+								process_macro(stringObject, EventID::OnChangeValue, stringObject->get_object_type(), managedWorkingSet);
 							}
 							break;
 
@@ -1806,6 +1847,7 @@ namespace isobus
 							fillObject->set_background_color(data[4]);
 							send_change_fill_attributes_response(objectIdToChange, 0, message.get_source_control_function());
 							onRepaintEventDispatcher.call(managedWorkingSet);
+							process_macro(object, EventID::ChangeFillAttributes, object->get_object_type(), managedWorkingSet);
 							LOG_DEBUG("[VT Server]: Client %u change fill attributes command for object %u", managedWorkingSet->get_control_function()->get_address(), objectIdToChange);
 						}
 						else
@@ -1877,8 +1919,8 @@ namespace isobus
 									}
 									else
 									{
-										LOG_WARNING("[VT Server]: Client %u change child position error. Target object does not exist or is not applicable: object %u of parent object %u, x: %u, y: %u", managedWorkingSet->get_control_function()->get_address(), objectID, parentObjectId, newXPosition, newYPosition);
-										send_change_child_position_response(parentObjectId, objectID, get_bit(static_cast<std::uint8_t>(ChangeChildLocationorPositionErrorBit::TargetObjectDoesNotExistOrIsNotApplicable)), message.get_source_control_function());
+										LOG_WARNING("[VT Server]: Client %u change child position error. Object %u is not a child of object %u, x: %u, y: %u", managedWorkingSet->get_control_function()->get_address(), objectID, parentObjectId, newXPosition, newYPosition);
+										send_change_child_position_response(parentObjectId, objectID, get_bit(static_cast<std::uint8_t>(ChangeChildLocationorPositionErrorBit::ParentObjectDoesntExistOrIsNotAParentOfSpecifiedObject)), message.get_source_control_function());
 									}
 								}
 								break;
@@ -1886,7 +1928,7 @@ namespace isobus
 								default:
 								{
 									LOG_WARNING("[VT Server]: Client %u change child position error. Parent object type cannot be targeted by this command: object %u of parent object %u, x: %u, y: %u", managedWorkingSet->get_control_function()->get_address(), objectID, parentObjectId, newXPosition, newYPosition);
-									send_change_child_position_response(parentObjectId, objectID, get_bit(static_cast<std::uint8_t>(ChangeChildLocationorPositionErrorBit::AnyOtherError)), message.get_source_control_function());
+									send_change_child_position_response(parentObjectId, objectID, get_bit(static_cast<std::uint8_t>(ChangeChildLocationorPositionErrorBit::ParentObjectDoesntExistOrIsNotAParentOfSpecifiedObject)), message.get_source_control_function());
 								}
 								break;
 							}
@@ -1961,7 +2003,13 @@ namespace isobus
 						send_change_attribute_response(objectID, 0, data.at(3), message.get_source_control_function());
 						LOG_DEBUG("[VT Server]: Client %u changed object %u attribute %u to %u", managedWorkingSet->get_control_function()->get_address(), objectID, attributeID, attributeData);
 						onRepaintEventDispatcher.call(managedWorkingSet);
-						process_macro(targetObject, EventID::OnChangeAttribute, targetObject->get_object_type(), managedWorkingSet);
+						queue_macros(targetObject, EventID::OnChangeAttribute, managedWorkingSet);
+						if (((VirtualTerminalObjectType::DataMask == targetObject->get_object_type()) && (static_cast<std::uint8_t>(DataMask::AttributeName::SoftKeyMask) == attributeID)) ||
+						    ((VirtualTerminalObjectType::AlarmMask == targetObject->get_object_type()) && (static_cast<std::uint8_t>(AlarmMask::AttributeName::SoftKeyMask) == attributeID)))
+						{
+							onChangeActiveSoftKeyMaskEventDispatcher.call(managedWorkingSet, objectID, get_low_16_bits(attributeData));
+						}
+						run_queued_macros();
 					}
 					else
 					{
@@ -2062,87 +2110,90 @@ namespace isobus
 				auto listIndex = data[3];
 				auto targetObject = managedWorkingSet->get_object_by_id(objectID);
 				auto newObject = managedWorkingSet->get_object_by_id(newObjectID);
+				std::uint8_t errorCode = 0;
+				std::size_t numberOfItems = 0;
+				bool validItem = (NULL_OBJECT_ID == newObjectID) || (nullptr != newObject);
 
-				if (nullptr != targetObject)
+				switch ((nullptr != targetObject) ? targetObject->get_object_type() : VirtualTerminalObjectType::Reserved)
 				{
-					if ((NULL_OBJECT_ID == newObjectID) || (nullptr != newObject))
+					case VirtualTerminalObjectType::InputList:
 					{
-						switch (targetObject->get_object_type())
-						{
-							case VirtualTerminalObjectType::InputList:
-							{
-								if (std::static_pointer_cast<InputList>(targetObject)->change_list_item(listIndex, newObjectID, managedWorkingSet->get_object_tree()))
-								{
-									send_change_list_item_response(objectID, newObjectID, 0, listIndex, message.get_source_control_function());
-									LOG_DEBUG("[VT Server]: Client %u change list item command: Object ID: %u, New Object ID: %u, Index: %u", managedWorkingSet->get_control_function()->get_address(), objectID, newObjectID, listIndex);
-									onRepaintEventDispatcher.call(managedWorkingSet);
-								}
-								else
-								{
-									send_change_list_item_response(objectID, newObjectID, get_bit(static_cast<std::uint8_t>(ChangeListItemErrorBit::AnyOtherError)), listIndex, message.get_source_control_function());
-									LOG_WARNING("[VT Server]: Client %u change list item command failed. Object ID: %u, New Object ID: %u, Index: %u", managedWorkingSet->get_control_function()->get_address(), objectID, newObjectID, listIndex);
-								}
-							}
-							break;
+						numberOfItems = targetObject->get_number_children();
+						validItem = validItem && ((nullptr == newObject) || InputList::get_is_item_type_allowed(newObject->get_object_type()));
+					}
+					break;
 
-							case VirtualTerminalObjectType::Animation:
-							{
-								if (std::static_pointer_cast<Animation>(targetObject)->change_list_item(listIndex, newObjectID, managedWorkingSet->get_object_tree()))
-								{
-									send_change_list_item_response(objectID, newObjectID, 0, listIndex, message.get_source_control_function());
-									onRepaintEventDispatcher.call(managedWorkingSet);
-								}
-								else send_change_list_item_response(objectID, newObjectID, get_bit(static_cast<std::uint8_t>(ChangeListItemErrorBit::AnyOtherError)), listIndex, message.get_source_control_function());
-							}
-							break;
+					case VirtualTerminalObjectType::OutputList:
+					{
+						numberOfItems = targetObject->get_number_children();
+						validItem = validItem && ((nullptr == newObject) || OutputList::get_is_item_type_allowed(newObject->get_object_type()));
+					}
+					break;
 
-							case VirtualTerminalObjectType::ExternalObjectDefinition:
-							{
-								if (std::static_pointer_cast<ExternalObjectDefinition>(targetObject)->change_object(listIndex, newObjectID))
-								{
-									send_change_list_item_response(objectID, newObjectID, 0, listIndex, message.get_source_control_function());
-									onRepaintEventDispatcher.call(managedWorkingSet);
-								}
-								else
-									send_change_list_item_response(objectID, newObjectID, get_bit(static_cast<std::uint8_t>(ChangeListItemErrorBit::AnyOtherError)), listIndex, message.get_source_control_function());
-							}
-							break;
+					case VirtualTerminalObjectType::Animation:
+					{
+						numberOfItems = targetObject->get_number_children();
+					}
+					break;
 
-							case VirtualTerminalObjectType::OutputList:
-							{
-								if (std::static_pointer_cast<OutputList>(targetObject)->change_list_item(listIndex, newObjectID, managedWorkingSet->get_object_tree()))
-								{
-									send_change_list_item_response(objectID, newObjectID, 0, listIndex, message.get_source_control_function());
-									LOG_DEBUG("[VT Server]: Client %u change list item command: Object ID: %u, New Object ID: %u, Index: %u", managedWorkingSet->get_control_function()->get_address(), objectID, newObjectID, listIndex);
-									onRepaintEventDispatcher.call(managedWorkingSet);
-								}
-								else
-								{
-									send_change_list_item_response(objectID, newObjectID, get_bit(static_cast<std::uint8_t>(ChangeListItemErrorBit::AnyOtherError)), listIndex, message.get_source_control_function());
-									LOG_WARNING("[VT Server]: Client %u change list item command failed. Object ID: %u, New Object ID: %u, Index: %u", managedWorkingSet->get_control_function()->get_address(), objectID, newObjectID, listIndex);
-								}
-							}
-							break;
+					case VirtualTerminalObjectType::ExternalObjectDefinition:
+					{
+						numberOfItems = std::static_pointer_cast<ExternalObjectDefinition>(targetObject)->get_objects().size();
+					}
+					break;
 
-							default:
-							{
-								LOG_WARNING("[VT Server]: Client %u change list item command: invalid object type. Object: %u", managedWorkingSet->get_control_function()->get_address(), objectID);
-								send_change_list_item_response(objectID, newObjectID, get_bit(static_cast<std::uint8_t>(ChangeListItemErrorBit::AnyOtherError)), listIndex, message.get_source_control_function());
-							}
+					default:
+					{
+						errorCode = get_bit(static_cast<std::uint8_t>(ChangeListItemErrorBit::InvalidObjectID));
+					}
+					break;
+				}
+
+				if (0 == errorCode)
+				{
+					if (listIndex >= numberOfItems)
+					{
+						errorCode |= get_bit(static_cast<std::uint8_t>(ChangeListItemErrorBit::InvalidListIndex));
+					}
+					if (!validItem)
+					{
+						errorCode |= get_bit(static_cast<std::uint8_t>(ChangeListItemErrorBit::InvalidNewListItemObjectID));
+					}
+				}
+
+				if (0 == errorCode)
+				{
+					bool changed = false;
+
+					switch (targetObject->get_object_type())
+					{
+						case VirtualTerminalObjectType::InputList:
+							changed = std::static_pointer_cast<InputList>(targetObject)->change_list_item(listIndex, newObjectID, managedWorkingSet->get_object_tree());
 							break;
-						}
+						case VirtualTerminalObjectType::OutputList:
+							changed = std::static_pointer_cast<OutputList>(targetObject)->change_list_item(listIndex, newObjectID, managedWorkingSet->get_object_tree());
+							break;
+						case VirtualTerminalObjectType::Animation:
+							changed = std::static_pointer_cast<Animation>(targetObject)->change_list_item(listIndex, newObjectID, managedWorkingSet->get_object_tree());
+							break;
+						default:
+							changed = std::static_pointer_cast<ExternalObjectDefinition>(targetObject)->change_object(listIndex, newObjectID);
+							break;
+					}
+					if (changed)
+					{
+						onRepaintEventDispatcher.call(managedWorkingSet);
 					}
 					else
 					{
-						LOG_WARNING("[VT Server]: Client %u change list item command: invalid new object ID of %u", managedWorkingSet->get_control_function()->get_address(), newObjectID);
-						send_change_list_item_response(objectID, newObjectID, get_bit(static_cast<std::uint8_t>(ChangeListItemErrorBit::InvalidNewListItemObjectID)), listIndex, message.get_source_control_function());
+						errorCode = get_bit(static_cast<std::uint8_t>(ChangeListItemErrorBit::AnyOtherError));
 					}
 				}
-				else
+				if (0 != errorCode)
 				{
-					LOG_WARNING("[VT Server]: Client %u change list item command: invalid object ID of %u", managedWorkingSet->get_control_function()->get_address(), objectID);
-					send_change_list_item_response(objectID, newObjectID, get_bit(static_cast<std::uint8_t>(ChangeListItemErrorBit::InvalidObjectID)), listIndex, message.get_source_control_function());
+					LOG_WARNING("[VT Server]: Client %u change list item command failed with error %u. Object ID: %u, New Object ID: %u, Index: %u", managedWorkingSet->get_control_function()->get_address(), errorCode, objectID, newObjectID, listIndex);
 				}
+				send_change_list_item_response(objectID, newObjectID, errorCode, listIndex, message.get_source_control_function());
 			}
 			break;
 
@@ -2171,6 +2222,7 @@ namespace isobus
 						LOG_DEBUG("[VT Server]: Client %u change font attributes command: ObjectID: %u", managedWorkingSet->get_control_function()->get_address(), objectID);
 						send_change_font_attributes_response(objectID, 0, message.get_source_control_function());
 						onRepaintEventDispatcher.call(managedWorkingSet);
+						process_macro(targetObject, EventID::ChangeFontAttributes, targetObject->get_object_type(), managedWorkingSet);
 					}
 					else
 					{
@@ -2206,6 +2258,7 @@ namespace isobus
 					LOG_DEBUG("[VT Server]: Client %u change line attributes command: ObjectID: %u", managedWorkingSet->get_control_function()->get_address(), objectID);
 					send_change_line_attributes_response(objectID, 0, message.get_source_control_function());
 					onRepaintEventDispatcher.call(managedWorkingSet);
+					process_macro(targetObject, EventID::ChangeLineAttributes, targetObject->get_object_type(), managedWorkingSet);
 				}
 				else
 				{
@@ -2217,69 +2270,48 @@ namespace isobus
 
 			case Function::ChangeSoftKeyMaskCommand:
 			{
+				const std::uint8_t maskType = data[1];
 				auto dataOrAlarmMaskId = get_little_endian_uint16(data, 2);
 				auto newSoftKeyMaskId = get_little_endian_uint16(data, 4);
 				auto targetMask = managedWorkingSet->get_object_by_id(dataOrAlarmMaskId);
 				auto newSoftKeyMask = managedWorkingSet->get_object_by_id(newSoftKeyMaskId);
+				const bool isDataMask = (nullptr != targetMask) && (VirtualTerminalObjectType::DataMask == targetMask->get_object_type());
+				const bool isAlarmMask = (nullptr != targetMask) && (VirtualTerminalObjectType::AlarmMask == targetMask->get_object_type());
+				std::uint8_t errorCode = 0;
 
-				if (nullptr != targetMask)
+				if ((isDataMask && (1 != maskType)) || (isAlarmMask && (2 != maskType)))
 				{
-					if ((NULL_OBJECT_ID == newSoftKeyMaskId) || (nullptr != newSoftKeyMask))
-					{
-						switch (targetMask->get_object_type())
-						{
-							case VirtualTerminalObjectType::AlarmMask:
-							{
-								if (std::static_pointer_cast<AlarmMask>(targetMask)->change_soft_key_mask(newSoftKeyMaskId, managedWorkingSet->get_object_tree()))
-								{
-									LOG_DEBUG("[VT Server]: Client %u change soft key mask command: alarm mask object %u to %u", managedWorkingSet->get_control_function()->get_address(), dataOrAlarmMaskId, newSoftKeyMaskId);
-									send_change_soft_key_mask_response(dataOrAlarmMaskId, newSoftKeyMaskId, 0, message.get_source_control_function());
-									onChangeActiveSoftKeyMaskEventDispatcher.call(managedWorkingSet, dataOrAlarmMaskId, newSoftKeyMaskId);
-									process_macro(targetMask, EventID::OnChangeSoftKeyMask, VirtualTerminalObjectType::AlarmMask, managedWorkingSet);
-								}
-								else
-								{
-									LOG_WARNING("[VT Server]: Client %u change soft key mask command: failed to set mask for alarm mask object %u to %u", managedWorkingSet->get_control_function()->get_address(), dataOrAlarmMaskId, newSoftKeyMaskId);
-									send_change_soft_key_mask_response(dataOrAlarmMaskId, newSoftKeyMaskId, get_bit(static_cast<std::uint8_t>(ChangeSoftKeyMaskErrorBit::AnyOtherError)), message.get_source_control_function());
-								}
-							}
-							break;
+					// F.36: 1 is a data mask and 2 an alarm mask. The object ID already tells which one it is, so it is accepted.
+					LOG_WARNING("[VT Server]: Client %u change soft key mask command: mask type %u is not the one of object %u", managedWorkingSet->get_control_function()->get_address(), maskType, dataOrAlarmMaskId);
+				}
 
-							case VirtualTerminalObjectType::DataMask:
-							{
-								if (std::static_pointer_cast<DataMask>(targetMask)->change_soft_key_mask(newSoftKeyMaskId, managedWorkingSet->get_object_tree()))
-								{
-									LOG_DEBUG("[VT Server]: Client %u change soft key mask command: data mask object %u to %u", managedWorkingSet->get_control_function()->get_address(), dataOrAlarmMaskId, newSoftKeyMaskId);
-									send_change_soft_key_mask_response(dataOrAlarmMaskId, newSoftKeyMaskId, 0, message.get_source_control_function());
-									onChangeActiveSoftKeyMaskEventDispatcher.call(managedWorkingSet, dataOrAlarmMaskId, newSoftKeyMaskId);
-									process_macro(targetMask, EventID::OnChangeSoftKeyMask, VirtualTerminalObjectType::DataMask, managedWorkingSet);
-								}
-								else
-								{
-									LOG_WARNING("[VT Server]: Client %u change soft key mask command: failed to set mask for data mask object %u to %u", managedWorkingSet->get_control_function()->get_address(), dataOrAlarmMaskId, newSoftKeyMaskId);
-									send_change_soft_key_mask_response(dataOrAlarmMaskId, newSoftKeyMaskId, get_bit(static_cast<std::uint8_t>(ChangeSoftKeyMaskErrorBit::AnyOtherError)), message.get_source_control_function());
-								}
-							}
-							break;
+				if (!(isDataMask || isAlarmMask))
+				{
+					errorCode |= get_bit(static_cast<std::uint8_t>(ChangeSoftKeyMaskErrorBit::InvalidDataOrAlarmMaskObjectID));
+				}
+				if ((NULL_OBJECT_ID != newSoftKeyMaskId) && ((nullptr == newSoftKeyMask) || (VirtualTerminalObjectType::SoftKeyMask != newSoftKeyMask->get_object_type())))
+				{
+					errorCode |= get_bit(static_cast<std::uint8_t>(ChangeSoftKeyMaskErrorBit::InvalidSoftKeyMaskObjectID));
+				}
 
-							default:
-							{
-								LOG_WARNING("[VT Server]: Client %u change soft key mask command: invalid object type for object %u", managedWorkingSet->get_control_function()->get_address(), dataOrAlarmMaskId);
-								send_change_soft_key_mask_response(dataOrAlarmMaskId, newSoftKeyMaskId, get_bit(static_cast<std::uint8_t>(ChangeSoftKeyMaskErrorBit::AnyOtherError)), message.get_source_control_function());
-							}
-							break;
-						}
-					}
-					else
-					{
-						LOG_WARNING("[VT Server]: Client %u change soft key mask command: invalid soft key object ID of %u", managedWorkingSet->get_control_function()->get_address(), newSoftKeyMaskId);
-						send_change_soft_key_mask_response(dataOrAlarmMaskId, newSoftKeyMaskId, get_bit(static_cast<std::uint8_t>(ChangeSoftKeyMaskErrorBit::InvalidSoftKeyMaskObjectID)), message.get_source_control_function());
-					}
+				if ((0 == errorCode) &&
+				    !(isAlarmMask ? std::static_pointer_cast<AlarmMask>(targetMask)->change_soft_key_mask(newSoftKeyMaskId, managedWorkingSet->get_object_tree()) :
+				                    std::static_pointer_cast<DataMask>(targetMask)->change_soft_key_mask(newSoftKeyMaskId, managedWorkingSet->get_object_tree())))
+				{
+					errorCode = get_bit(static_cast<std::uint8_t>(ChangeSoftKeyMaskErrorBit::AnyOtherError));
+				}
+
+				send_change_soft_key_mask_response(dataOrAlarmMaskId, newSoftKeyMaskId, errorCode, message.get_source_control_function());
+				if (0 == errorCode)
+				{
+					LOG_DEBUG("[VT Server]: Client %u change soft key mask command: mask object %u to %u", managedWorkingSet->get_control_function()->get_address(), dataOrAlarmMaskId, newSoftKeyMaskId);
+					queue_macros(targetMask, EventID::OnChangeSoftKeyMask, managedWorkingSet);
+					onChangeActiveSoftKeyMaskEventDispatcher.call(managedWorkingSet, dataOrAlarmMaskId, newSoftKeyMaskId);
+					run_queued_macros();
 				}
 				else
 				{
-					LOG_WARNING("[VT Server]: Client %u change soft key mask command: invalid data mask or alarm mask object ID of %u", managedWorkingSet->get_control_function()->get_address(), dataOrAlarmMaskId);
-					send_change_soft_key_mask_response(dataOrAlarmMaskId, newSoftKeyMaskId, get_bit(static_cast<std::uint8_t>(ChangeSoftKeyMaskErrorBit::InvalidDataOrAlarmMaskObjectID)), message.get_source_control_function());
+					LOG_WARNING("[VT Server]: Client %u change soft key mask command failed with error %u: mask type %u, object %u to %u", managedWorkingSet->get_control_function()->get_address(), errorCode, maskType, dataOrAlarmMaskId, newSoftKeyMaskId);
 				}
 			}
 			break;
@@ -2314,6 +2346,11 @@ namespace isobus
 						case VirtualTerminalObjectType::GraphicsContext:
 						case VirtualTerminalObjectType::WindowMask:
 						{
+							if (VirtualTerminalObjectType::GraphicsContext == targetObject->get_object_type())
+							{
+								VTObject::AttributeError error;
+								targetObject->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::BackgroundColour), backgroundColour, managedWorkingSet->get_object_tree(), error); // Fills it (Table B.58)
+							}
 							targetObject->set_background_color(backgroundColour);
 							LOG_DEBUG("[VT Server]: Client %u change background colour command: colour = %u", managedWorkingSet->get_control_function()->get_address(), objectID, backgroundColour);
 							send_change_background_colour_response(objectID, 0, backgroundColour, message.get_source_control_function());
@@ -2431,11 +2468,12 @@ namespace isobus
 				else if (!labels->get_label(labelledObjectID)) error |= 0x01;
 				const auto stringObject = managedWorkingSet->get_object_by_id(stringVariableID);
 				if ((NULL_OBJECT_ID != stringVariableID) && (!stringObject || stringObject->get_object_type() != VirtualTerminalObjectType::StringVariable)) error |= 0x02;
-				if (!((fontType <= 2) || fontType == 4 || fontType == 5 || fontType == 7)) error |= 0x04;
+				if ((NULL_OBJECT_ID != stringVariableID) && !((fontType <= 2) || fontType == 4 || fontType == 5 || fontType == 7)) error |= 0x04; // F.50: ignored without a text
 				if ((NULL_OBJECT_ID != graphicID) && !managedWorkingSet->get_object_by_id(graphicID)) error |= 0x10;
 				if ((0 == error) && !labels->change_label(labelledObjectID, stringVariableID, fontType, graphicID)) error |= 0x20;
+				if (0 == error) onRepaintEventDispatcher.call(managedWorkingSet);
 				std::array<std::uint8_t, CAN_DATA_LENGTH> response{static_cast<std::uint8_t>(Function::ChangeObjectLabelCommand), error, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-				CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU), response.data(), response.size(), serverInternalControlFunction, message.get_source_control_function(), get_priority());
+				if (!get_is_executing_macro()) CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU), response.data(), response.size(), serverInternalControlFunction, message.get_source_control_function(), get_priority());
 			}
 			break;
 
@@ -2454,7 +2492,7 @@ namespace isobus
 					process_macro(object, EventID::OnChangeEndpoint, object->get_object_type(), managedWorkingSet);
 				}
 				std::array<std::uint8_t, 8> response{static_cast<std::uint8_t>(Function::ChangeEndPointCommand), get_low_byte(id), get_high_byte(id), error, 0xFF, 0xFF, 0xFF, 0xFF};
-				CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU), response.data(), response.size(), serverInternalControlFunction, message.get_source_control_function(), get_priority());
+				if (!get_is_executing_macro()) CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU), response.data(), response.size(), serverInternalControlFunction, message.get_source_control_function(), get_priority());
 			}
 			break;
 
@@ -2467,7 +2505,7 @@ namespace isobus
 				else if (!std::static_pointer_cast<OutputPolygon>(object)->scale_points(width, height)) error = 0x10;
 				else { onRepaintEventDispatcher.call(managedWorkingSet); process_macro(object, EventID::OnChangeSize, object->get_object_type(), managedWorkingSet); }
 				std::array<std::uint8_t, 8> response{static_cast<std::uint8_t>(Function::ChangePolygonScaleCommand), get_low_byte(id), get_high_byte(id), get_low_byte(width), get_high_byte(width), get_low_byte(height), get_high_byte(height), error};
-				CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU), response.data(), response.size(), serverInternalControlFunction, message.get_source_control_function(), get_priority());
+				if (!get_is_executing_macro()) CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU), response.data(), response.size(), serverInternalControlFunction, message.get_source_control_function(), get_priority());
 			}
 			break;
 
@@ -2499,18 +2537,16 @@ namespace isobus
 				         (std::static_pointer_cast<ColourMap>(object)->get_number_of_colour_indexes() < 256U)) error = 0x02; // B.17: fewer entries than the colours of the VT
 				else
 				{
-					std::array<VTColourVector, 256> oldColours;
-					for (std::uint16_t i = 0; i < 256; ++i) oldColours[i] = managedWorkingSet->get_colour(static_cast<std::uint8_t>(i));
 					const bool palette = object && (VirtualTerminalObjectType::ColourPalette == object->get_object_type());
 					const bool selected = palette ? managedWorkingSet->select_colour_palette(objectID) :
 					  (NULL_OBJECT_ID == objectID ? (managedWorkingSet->select_colour_map(objectID) && managedWorkingSet->select_colour_palette(objectID)) :
 					                                managedWorkingSet->select_colour_map(objectID));
 					if (!selected) error = 0x04;
-					else { on_colour_table_changed(managedWorkingSet, oldColours); onRepaintEventDispatcher.call(managedWorkingSet); }
+					else onRepaintEventDispatcher.call(managedWorkingSet);
 				}
 				const std::array<std::uint8_t, 8> response = { static_cast<std::uint8_t>(Function::SelectColourMapCommand),
 				  get_low_byte(objectID), get_high_byte(objectID), error, 0xFF, 0xFF, 0xFF, 0xFF };
-				CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+				if (!get_is_executing_macro()) CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 				  response.data(), response.size(), serverInternalControlFunction, message.get_source_control_function(), get_priority());
 			}
 			break;
@@ -2617,6 +2653,7 @@ namespace isobus
 						{
 							LOG_DEBUG("[VT Server]: Client %u change polygon id %u point index %u. X = %u, Y = %u", managedWorkingSet->get_control_function()->get_address(), objectID, polygonPointIndex, newXValue, newYValue);
 							send_change_polygon_point_response(objectID, 0, message.get_source_control_function());
+							onRepaintEventDispatcher.call(managedWorkingSet);
 						}
 						else
 						{
@@ -2676,7 +2713,7 @@ namespace isobus
 					set_active_working_set(*target, targetObject->get_active_mask());
 				}
 				const auto response = make_select_active_working_set_response(error);
-				CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU), response.data(), response.size(), serverInternalControlFunction, message.get_source_control_function(), get_priority());
+				if (!get_is_executing_macro()) CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU), response.data(), response.size(), serverInternalControlFunction, message.get_source_control_function(), get_priority());
 			}
 			break;
 
@@ -2944,7 +2981,7 @@ namespace isobus
 	{
 		bool retVal = false;
 
-		if (nullptr != destination)
+		if ((nullptr != destination) && (!get_is_executing_macro()))
 		{
 			const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
 				static_cast<std::uint8_t>(Function::ChangeActiveMaskCommand),
@@ -2966,7 +3003,7 @@ namespace isobus
 	{
 		bool retVal = false;
 
-		if (nullptr != destination)
+		if ((nullptr != destination) && (!get_is_executing_macro()))
 		{
 			const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
 				static_cast<std::uint8_t>(Function::ChangeAttributeCommand),
@@ -2988,7 +3025,7 @@ namespace isobus
 	{
 		bool retVal = false;
 
-		if (nullptr != destination)
+		if ((nullptr != destination) && (!get_is_executing_macro()))
 		{
 			const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
 				static_cast<std::uint8_t>(Function::ChangeBackgroundColourCommand),
@@ -3010,7 +3047,7 @@ namespace isobus
 	{
 		bool retVal = false;
 
-		if (nullptr != destination)
+		if ((nullptr != destination) && (!get_is_executing_macro()))
 		{
 			std::array<std::uint8_t, CAN_DATA_LENGTH> buffer;
 
@@ -3032,7 +3069,7 @@ namespace isobus
 	{
 		bool retVal = false;
 
-		if (nullptr != destination)
+		if ((nullptr != destination) && (!get_is_executing_macro()))
 		{
 			std::array<std::uint8_t, CAN_DATA_LENGTH> buffer{
 				static_cast<std::uint8_t>(Function::ChangeChildPositionCommand),
@@ -3059,7 +3096,7 @@ namespace isobus
 	{
 		bool retVal = false;
 
-		if (nullptr != destination)
+		if ((nullptr != destination) && (!get_is_executing_macro()))
 		{
 			std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
 				static_cast<std::uint8_t>(Function::ChangeFillAttributesCommand),
@@ -3085,7 +3122,7 @@ namespace isobus
 	{
 		bool retVal = false;
 
-		if (nullptr != destination)
+		if ((nullptr != destination) && (!get_is_executing_macro()))
 		{
 			std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
 				static_cast<std::uint8_t>(Function::ChangeFontAttributesCommand),
@@ -3111,7 +3148,7 @@ namespace isobus
 	{
 		bool retVal = false;
 
-		if (nullptr != destination)
+		if ((nullptr != destination) && (!get_is_executing_macro()))
 		{
 			std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
 				static_cast<std::uint8_t>(Function::ChangeLineAttributesCommand),
@@ -3137,7 +3174,7 @@ namespace isobus
 	{
 		bool retVal = false;
 
-		if (nullptr != destination)
+		if ((nullptr != destination) && (!get_is_executing_macro()))
 		{
 			std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
 				static_cast<std::uint8_t>(Function::ChangeListItemCommand),
@@ -3334,22 +3371,55 @@ namespace isobus
 	{
 		if (nullptr != object && targetObjectType == object->get_object_type())
 		{
-			for (std::uint8_t i = 0; i < object->get_number_macros(); i++)
+			queue_macros(object, macroEvent, workingset);
+		}
+		run_queued_macros();
+	}
+
+	void VirtualTerminalServer::queue_macros(const std::shared_ptr<VTObject> &object, EventID macroEvent, const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet)
+	{
+		for (std::uint8_t i = 0; (nullptr != object) && (i < object->get_number_macros()); i++)
+		{
+			const auto macroMetadata = object->get_macro(i);
+			if (macroMetadata.event == macroEvent)
 			{
-				auto macroMetadata = object->get_macro(i);
-				if (macroMetadata.event == macroEvent)
-				{
-					execute_macro(macroMetadata.macroID, workingset);
-				}
+				queuedMacros.emplace_back(workingSet, macroMetadata.macroID);
 			}
 		}
+	}
+
+	void VirtualTerminalServer::run_queued_macros()
+	{
+		if (runningQueuedMacros || get_is_executing_macro())
+		{
+			return; // 4.6.11.4 b and c: they start when the current one ends, in the order in which they were triggered
+		}
+		runningQueuedMacros = true;
+		for (std::size_t executed = 0; !queuedMacros.empty(); executed++)
+		{
+			if (MAXIMUM_CHAINED_MACROS == executed)
+			{
+				LOG_ERROR("[VT Server]: Macros that trigger each other without end were stopped");
+				queuedMacros.clear();
+				break;
+			}
+			const auto next = queuedMacros.front();
+			queuedMacros.pop_front();
+			execute_macro(next.second, next.first.lock());
+		}
+		runningQueuedMacros = false;
+	}
+
+	bool VirtualTerminalServer::get_is_executing_macro() const
+	{
+		return 0 != macroExecutionDepth;
 	}
 
 	bool VirtualTerminalServer::send_change_numeric_value_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::uint32_t value, std::shared_ptr<ControlFunction> destination) const
 	{
 		bool retVal = false;
 
-		if (nullptr != destination)
+		if ((nullptr != destination) && (!get_is_executing_macro()))
 		{
 			std::array<std::uint8_t, CAN_DATA_LENGTH> buffer;
 
@@ -3376,7 +3446,7 @@ namespace isobus
 	{
 		bool retVal = false;
 
-		if (nullptr != destination)
+		if ((nullptr != destination) && (!get_is_executing_macro()))
 		{
 			std::array<std::uint8_t, CAN_DATA_LENGTH> buffer;
 
@@ -3403,7 +3473,7 @@ namespace isobus
 	{
 		bool retVal = false;
 
-		if (nullptr != destination)
+		if ((nullptr != destination) && (!get_is_executing_macro()))
 		{
 			const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer{
 				static_cast<std::uint8_t>(Function::ChangeSizeCommand),
@@ -3430,7 +3500,7 @@ namespace isobus
 	{
 		bool retVal = false;
 
-		if (nullptr != destination)
+		if ((nullptr != destination) && (!get_is_executing_macro()))
 		{
 			const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer{
 				static_cast<std::uint8_t>(Function::ChangeSoftKeyMaskCommand),
@@ -3457,7 +3527,7 @@ namespace isobus
 	{
 		bool retVal = false;
 
-		if (nullptr != destination)
+		if ((nullptr != destination) && (!get_is_executing_macro()))
 		{
 			const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
 				static_cast<std::uint8_t>(Function::ChangeStringValueCommand),
@@ -3535,7 +3605,7 @@ namespace isobus
 	{
 		bool retVal = false;
 
-		if (nullptr != destination)
+		if ((nullptr != destination) && (!get_is_executing_macro()))
 		{
 			std::array<std::uint8_t, CAN_DATA_LENGTH> buffer;
 
@@ -3615,7 +3685,7 @@ namespace isobus
 		buffer[6] = 0xFF;
 		buffer[7] = 0xFF;
 
-		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		return get_is_executing_macro() || CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		                                                      buffer.data(),
 		                                                      CAN_DATA_LENGTH,
 		                                                      serverInternalControlFunction,
@@ -3636,7 +3706,7 @@ namespace isobus
 		buffer[6] = 0xFF; // Reserved
 		buffer[7] = 0xFF; // Reserved
 
-		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		return get_is_executing_macro() || CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		                                                      buffer.data(),
 		                                                      CAN_DATA_LENGTH,
 		                                                      serverInternalControlFunction,
@@ -3657,7 +3727,7 @@ namespace isobus
 		buffer[6] = 0xFF; // Reserved
 		buffer[7] = 0xFF; // Reserved
 
-		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		return get_is_executing_macro() || CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		                                                      buffer.data(),
 		                                                      CAN_DATA_LENGTH,
 		                                                      serverInternalControlFunction,
@@ -3678,7 +3748,7 @@ namespace isobus
 		buffer[6] = 0xFF; // Reserved
 		buffer[7] = 0xFF; // Reserved
 
-		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		return get_is_executing_macro() || CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		                                                      buffer.data(),
 		                                                      CAN_DATA_LENGTH,
 		                                                      serverInternalControlFunction,
@@ -3783,7 +3853,7 @@ namespace isobus
 	bool VirtualTerminalServer::send_audio_signal_response(std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const
 	{
 		std::vector<std::uint8_t> buffer = { static_cast<std::uint8_t>(Function::ControlAudioSignalCommand), errorBitfield, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
-		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		return get_is_executing_macro() || CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		                                                      buffer.data(),
 		                                                      CAN_DATA_LENGTH,
 		                                                      serverInternalControlFunction,
@@ -3815,7 +3885,7 @@ namespace isobus
 	bool VirtualTerminalServer::send_audio_volume_response(std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const
 	{
 		std::vector<std::uint8_t> buffer = { static_cast<std::uint8_t>(Function::SetAudioVolumeCommand), errorBitfield, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
-		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		return get_is_executing_macro() || CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		                                                      buffer.data(),
 		                                                      CAN_DATA_LENGTH,
 		                                                      serverInternalControlFunction,

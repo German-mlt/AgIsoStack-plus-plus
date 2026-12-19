@@ -507,3 +507,37 @@ TEST_F(CoreTest, RecoveredPartnerAddressClaimIsNotPrunedAgain)
     CANNetworkManager::CANNetwork.deactivate_control_function(ecu);
     CANHardwareInterface::stop();
 }
+
+// ISO 11783-3 5.2.6: only the global address is for everybody
+TEST_F(CoreTest, MessageToAnUnknownAddressIsIgnored)
+{
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+	auto ecu = test_helpers::claim_internal_control_function(0x80, 0, time_source);
+	auto other = test_helpers::force_claim_partnered_control_function(0x26, 0);
+	unsigned received = 0;
+	const auto count = [](const CANMessage &, void *parent) { ++*static_cast<unsigned *>(parent); };
+	constexpr std::uint32_t PROCESS_DATA = 0xCB00;
+	CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(PROCESS_DATA, count, &received);
+	CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(PROCESS_DATA, count, &received);
+	const auto receive = [&](std::uint32_t destination) {
+		CANMessageFrame frame{};
+		frame.channel = 0;
+		frame.isExtendedFrame = true;
+		frame.identifier = 0x0CCB0026 | (destination << 8);
+		frame.dataLength = 8;
+		received = 0;
+		CANNetworkManager::CANNetwork.process_receive_can_message_frame(frame);
+		time_source.update_for_ms(5);
+		return received;
+	};
+	EXPECT_EQ(0U, receive(0x55));
+	EXPECT_EQ(2U, receive(0xFF));
+	EXPECT_EQ(1U, receive(0x80));
+	CANNetworkManager::CANNetwork.remove_global_parameter_group_number_callback(PROCESS_DATA, count, &received);
+	CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(PROCESS_DATA, count, &received);
+	CANNetworkManager::CANNetwork.deactivate_control_function(other);
+	CANNetworkManager::CANNetwork.deactivate_control_function(ecu);
+	CANHardwareInterface::stop();
+}

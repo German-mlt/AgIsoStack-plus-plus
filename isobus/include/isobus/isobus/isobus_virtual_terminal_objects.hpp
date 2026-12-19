@@ -1651,6 +1651,11 @@ namespace isobus
 		/// @returns True if the operation was successful, otherwise false (perhaps the index is out of bounds?)
 		bool change_list_item(std::uint8_t index, std::uint16_t newListItem, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool);
 
+		/// @brief Returns if an object of a type can be an item of this list (ISO 11783-6 Table A.1)
+		/// @param[in] type The type of the object
+		/// @returns True if the object can be an item of the list, otherwise false
+		static bool get_is_item_type_allowed(VirtualTerminalObjectType type);
+
 	private:
 		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 13; ///< The fewest bytes of IOP data that can represent this object
 
@@ -1854,6 +1859,11 @@ namespace isobus
 		/// @param[in] objectPool The object pool to use to look up the object ID
 		/// @returns True if the operation was successful, otherwise false (perhaps the index is out of bounds?)
 		bool change_list_item(std::uint8_t index, std::uint16_t newListItem, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool);
+
+		/// @brief Returns if an object of a type can be an item of this list (ISO 11783-6 Table A.1)
+		/// @param[in] type The type of the object
+		/// @returns True if the object can be an item of the list, otherwise false
+		static bool get_is_item_type_allowed(VirtualTerminalObjectType type);
 
 	private:
 		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 12; ///< The fewest bytes of IOP data that can represent this object
@@ -2841,10 +2851,60 @@ namespace isobus
 		std::uint8_t endAngle = 0; ///< End angle / 2 in degrees from positive X axis counterclockwise
 	};
 
-	/// @brief Mutable pixel canvas controlled by Graphics Context commands.
+	/// @brief Attributes of a canvas that the Graphics Context command draws on (ISO 11783-6 B.18).
+	/// The pixels belong to the application: it fills them with `backgroundColour` each time `fillCount` changes.
 	class GraphicsContext : public VTObject
 	{
 	public:
+		/// @brief Enumerates this object's attributes which are assigned an attribute ID (Table B.59)
+		enum class AttributeName : std::uint8_t
+		{
+			Type = 0,
+			ViewportWidth = 1,
+			ViewportHeight = 2,
+			ViewportX = 3,
+			ViewportY = 4,
+			CanvasWidth = 5, ///< Read only
+			CanvasHeight = 6, ///< Read only
+			ViewportZoom = 7,
+			CursorX = 8,
+			CursorY = 9,
+			ForegroundColour = 10,
+			BackgroundColour = 11,
+			FontAttributes = 12,
+			LineAttributes = 13,
+			FillAttributes = 14,
+			Format = 15,
+			Options = 16,
+			TransparencyColour = 17,
+
+			NumberOfAttributes = 18
+		};
+
+		/// @brief Bits of the options attribute
+		enum class Options : std::uint8_t
+		{
+			Transparent = 0, ///< Pixels with the transparency colour are not drawn
+			UseAttributeColours = 1 ///< Draws with the colours of the line, font and fill attributes
+		};
+
+		static constexpr std::uint16_t MAXIMUM_SIZE = 32767; ///< Of the viewport and the canvas
+		static constexpr float MAXIMUM_ZOOM = 32.0F; ///< Positive or negative
+
+		/// @brief Checks the value of the zoom attribute
+		/// @param[in] value The zoom
+		/// @returns true if it is in the range of Table B.59
+		static bool get_is_zoom_valid(float value);
+
+		/// @brief Returns if an option is set
+		/// @param[in] option The option
+		/// @returns true if it is set
+		bool get_option(Options option) const;
+
+		/// @brief Returns the highest colour index that the format of the canvas holds
+		/// @returns 1, 15 or 255
+		std::uint8_t get_maximum_colour() const;
+
 		VirtualTerminalObjectType get_object_type() const override;
 		std::uint32_t get_minumum_object_length() const override;
 		bool get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &) const override;
@@ -2862,6 +2922,7 @@ namespace isobus
 		std::uint16_t fillAttributes = NULL_OBJECT_ID;
 		std::uint8_t format = 2;
 		std::uint8_t options = 0, transparencyColour = 0;
+		std::uint32_t fillCount = 0; ///< Writing the background colour attribute erases the canvas
 
 	private:
 		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 34;
@@ -2988,6 +3049,14 @@ namespace isobus
 		/// @param[in] size The length of the data buffer to add to the underlying bitmap
 		void set_raw_data(const std::uint8_t *data, std::uint32_t size);
 
+		/// @brief Replaces the decoded pixels while the pool is in use (Graphics Context sub-commands 19 and 20)
+		/// @param[in] pixels One colour index per pixel, line by line
+		void change_pixels(std::vector<std::uint8_t> pixels);
+
+		/// @brief Returns how many times the pixels were replaced since the object was received
+		/// @returns 0 if the picture is as it was received
+		std::uint32_t get_pixel_revision() const;
+
 		/// @brief Sets one byte of raw data to the underlying bitmap
 		/// @param[in] dataByte One byte of bitmap data
 		void add_raw_data(std::uint8_t dataByte);
@@ -3055,6 +3124,7 @@ namespace isobus
 
 		std::vector<std::uint8_t> rawData; ///< The raw picture data. Not a standard bitmap, but rather indicies into the VT colour table.
 		std::uint32_t numberOfBytesInRawData = 0; ///< Number of bytes of raw data
+		std::uint32_t pixelRevision = 0; ///< Changes each time the pixels are replaced
 		std::uint16_t actualWidth = 0; ///< The actual width of the bitmap
 		std::uint16_t actualHeight = 0; ///< The actual height of the bitmap
 		std::uint8_t formatByte = 0; ///< The format option byte
@@ -3962,7 +4032,8 @@ namespace isobus
 			ChangePolygonScale = 0xB7,
 			GraphicsContextCommand = 0xB8,
 			SelectColourMap = 0xBA,
-			ExecuteExtendedMacro = 0xBC
+			ExecuteExtendedMacro = 0xBC,
+			SelectActiveWorkingSet = 0x90
 		};
 
 		/// @brief Constructor for a macro object
@@ -4008,21 +4079,28 @@ namespace isobus
 		/// @returns true if the command was added to the macro, otherwise false (maybe the max number of commands has been hit)
 		bool add_command_packet(const std::vector<std::uint8_t> &command);
 
-		/// @brief Returns the number of stored command packets inside this macro (max 255)
+		/// @brief Returns the number of stored command packets inside this macro
 		/// @returns The number of stored command packets inside this macro
-		std::uint8_t get_number_of_commands() const;
+		std::uint16_t get_number_of_commands() const;
 
 		/// @brief Returns a command packet by index
 		/// @param[in] index The index of the packet to retrieve
 		/// @param[out] command The returned command packet if the return value is true, otherwise the returned
 		/// command packet content is undefined.
 		/// @returns true if a valid command packet was returned, otherwise false (index out of range)
-		bool get_command_packet(std::uint8_t index, std::vector<std::uint8_t> &command);
+		bool get_command_packet(std::uint16_t index, std::vector<std::uint8_t> &command);
 
 		/// @brief Deletes a command packet from the macro by index
 		/// @param[in] index The index of the packet to delete
 		/// @returns true if the specified command packet was removed, otherwise false (index out of range)
-		bool remove_command_packet(std::uint8_t index);
+		bool remove_command_packet(std::uint16_t index);
+
+		/// @brief Returns how many bytes the first command of a list takes in a macro object.
+		/// A command of less than 8 bytes is padded to 8 (ISO 11783-6 Table B.56)
+		/// @param[in] command The first byte of the command
+		/// @param[in] length The bytes left in the list
+		/// @returns The length of the command, or 0 if there are not enough bytes to know it
+		static std::uint32_t get_command_length(const std::uint8_t *command, std::uint32_t length);
 
 		/// @brief Returns if the command packets in this macro are valid
 		/// @returns true if the command packets in this macro are valid, otherwise false
@@ -4030,7 +4108,7 @@ namespace isobus
 
 	private:
 		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 5; ///< The fewest bytes of IOP data that can represent this object
-		static const std::array<std::uint8_t, 28> ALLOWED_COMMANDS_LOOKUP_TABLE; ///< The list of all allowed commands in a table for easy lookup when validating macro content
+		static const std::array<std::uint8_t, 29> ALLOWED_COMMANDS_LOOKUP_TABLE; ///< The list of all allowed commands in a table for easy lookup when validating macro content
 		std::vector<std::vector<std::uint8_t>> commandPackets; ///< Macro command list
 	};
 

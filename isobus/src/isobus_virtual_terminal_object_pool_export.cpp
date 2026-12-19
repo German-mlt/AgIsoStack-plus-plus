@@ -186,6 +186,33 @@ namespace isobus
 		write_value(record, 25, context.fontAttributes, 2);
 		write_value(record, 27, context.lineAttributes, 2);
 		write_value(record, 29, context.fillAttributes, 2);
+		write_value(record, 31, context.format, 1);
+		write_value(record, 32, context.options, 1);
+		write_value(record, 33, context.transparencyColour, 1);
+	}
+
+	/// @brief Writes the pixels of a picture that a Graphics Context changed, without run length encoding
+	/// @param[in,out] record The record to change, whose size may change
+	/// @param[in] picture The picture
+	static void write_pixels(std::vector<std::uint8_t> &record, PictureGraphic &picture)
+	{
+		constexpr std::size_t HEADER_LENGTH = 17;
+		const std::size_t received = record[12] | (record[13] << 8) | (record[14] << 16) | (static_cast<std::size_t>(record[15]) << 24);
+		const std::size_t width = picture.get_actual_width();
+		const auto &pixels = picture.get_raw_data();
+		const std::size_t bits = (PictureGraphic::Format::Monochrome == picture.get_format()) ? 1 : ((PictureGraphic::Format::FourBitColour == picture.get_format()) ? 4 : 8);
+		const std::size_t lineLength = (width * bits + 7) / 8;
+		std::vector<std::uint8_t> data(lineLength * ((0 == width) ? 0 : (pixels.size() / width)), 0);
+
+		for (std::size_t i = 0; i < data.size() / std::max<std::size_t>(lineLength, 1) * width; i++)
+		{
+			const std::size_t column = (i % width) * bits;
+			data[(i / width) * lineLength + column / 8] |= static_cast<std::uint8_t>(pixels[i] << (8 - bits - (column % 8)));
+		}
+		const auto begin = record.begin() + HEADER_LENGTH;
+		record.insert(record.erase(begin, begin + static_cast<std::ptrdiff_t>(received)), data.begin(), data.end());
+		record[10] &= static_cast<std::uint8_t>(~(1U << static_cast<std::uint8_t>(PictureGraphic::Options::RunLengthEncoded)));
+		write_value(record, 12, static_cast<std::uint32_t>(data.size()), 4);
 	}
 
 	/// @brief Writes what has neither an AID nor a fixed position: strings, points, labels and lists
@@ -266,6 +293,16 @@ namespace isobus
 					write_value(record, 7 + i * 7, labels[i].stringVariableID, 2);
 					write_value(record, 9 + i * 7, labels[i].fontType, 1);
 					write_value(record, 10 + i * 7, labels[i].graphicID, 2);
+				}
+			}
+			break;
+
+			case VirtualTerminalObjectType::PictureGraphic:
+			{
+				const auto picture = std::static_pointer_cast<PictureGraphic>(object);
+				if (0 != picture->get_pixel_revision())
+				{
+					write_pixels(record, *picture);
 				}
 			}
 			break;
