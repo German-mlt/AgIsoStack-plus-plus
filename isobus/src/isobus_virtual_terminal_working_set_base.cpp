@@ -2171,8 +2171,10 @@ namespace isobus
 						if ((bytes >= 5) && (length <= iopLength) &&
 						    (static_cast<std::uint32_t>(5U + count * 4U) <= bytes))
 						{
-							// Only one per pool; the same object may be sent again in an update (C.2.6).
-							if ((NULL_OBJECT_ID != specialControlsID) && (decodedID != specialControlsID)) break;
+							// Only one per pool; the same object may be sent again in an update (C.2.6),
+							// which is parsed apart, but not twice in the same transfer.
+							if ((NULL_OBJECT_ID != specialControlsID) &&
+							    ((decodedID != specialControlsID) || (nullptr != get_object_by_id(decodedID)))) break;
 							specialControlsID = decodedID;
 							object->set_id(decodedID); object->set_number_of_bytes(bytes);
 							object->set_colour_map(get_little_endian_uint16(iopData, 5));
