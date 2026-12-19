@@ -8,6 +8,7 @@
 //================================================================================================
 #include "isobus/isobus/isobus_virtual_terminal_objects.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <set>
@@ -1751,6 +1752,7 @@ namespace isobus
 				case AttributeName::Width:
 				{
 					set_width(static_cast<std::uint16_t>(rawAttributeData));
+					set_height(static_cast<std::uint16_t>(rawAttributeData)); // One attribute for both sides of the square
 					retVal = true;
 				}
 				break;
@@ -4888,6 +4890,7 @@ namespace isobus
 				case AttributeName::Width:
 				{
 					set_width(static_cast<std::uint16_t>(rawAttributeData));
+					set_height(static_cast<std::uint16_t>(rawAttributeData)); // One attribute for both sides of the square
 					retVal = true;
 				}
 				break;
@@ -6205,7 +6208,8 @@ namespace isobus
 
 	bool PictureGraphic::get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &) const
 	{
-		return true;
+		// A picture with missing pixels is not drawn (B.12.2)
+		return (rawData.size() >= static_cast<std::size_t>(actualWidth) * actualHeight);
 	}
 
 	bool PictureGraphic::set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &, AttributeError &returnedError)
@@ -6218,14 +6222,17 @@ namespace isobus
 			{
 				case AttributeName::Width:
 				{
-					set_width(static_cast<std::uint16_t>(rawAttributeData));
+					set_target_width(static_cast<std::uint16_t>(rawAttributeData));
 					retVal = true;
 				}
 				break;
 
 				case AttributeName::Options:
 				{
+					// How the raw data is encoded cannot change at runtime; that bit is ignored (Table B.41)
+					const bool runLengthEncoded = get_option(Options::RunLengthEncoded);
 					set_options(static_cast<std::uint8_t>(rawAttributeData));
+					set_option(Options::RunLengthEncoded, runLengthEncoded);
 					retVal = true;
 				}
 				break;
@@ -6336,7 +6343,7 @@ namespace isobus
 
 	void PictureGraphic::add_raw_data(std::uint8_t dataByte)
 	{
-		if (rawData.size() < (get_actual_width() * get_actual_height()))
+		if (rawData.size() < (static_cast<std::size_t>(get_actual_width()) * get_actual_height()))
 		{
 			rawData.push_back(dataByte);
 		}
@@ -6371,6 +6378,13 @@ namespace isobus
 	void PictureGraphic::set_actual_height(std::uint16_t value)
 	{
 		actualHeight = value;
+	}
+
+	void PictureGraphic::set_target_width(std::uint16_t value)
+	{
+		set_width(value);
+		const std::uint64_t scaledHeight = (0 != actualWidth) ? (static_cast<std::uint64_t>(actualHeight) * value / actualWidth) : 0;
+		set_height(static_cast<std::uint16_t>(std::min<std::uint64_t>(scaledHeight, 0xFFFFU)));
 	}
 
 	PictureGraphic::Format PictureGraphic::get_format() const

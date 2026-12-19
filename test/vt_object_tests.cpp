@@ -2320,6 +2320,9 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, PictureGraphicTests)
 
 	// Test an option (RLE in this case)
 	EXPECT_TRUE(pictureGraphic.set_attribute(static_cast<std::uint8_t>(PictureGraphic::AttributeName::Options), (1 << 2), objects, error));
+	// The encoding of the raw data cannot change at runtime (Table B.41)
+	EXPECT_FALSE(pictureGraphic.get_option(PictureGraphic::Options::RunLengthEncoded));
+	pictureGraphic.set_option(PictureGraphic::Options::RunLengthEncoded, true);
 	EXPECT_TRUE(pictureGraphic.get_option(PictureGraphic::Options::RunLengthEncoded));
 
 	pictureGraphic.set_option(PictureGraphic::Options::RunLengthEncoded, false);
@@ -2360,7 +2363,15 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, PictureGraphicTests)
 	EXPECT_TRUE(pictureGraphic.get_attribute(static_cast<std::uint8_t>(PictureGraphic::AttributeName::Type), testValue));
 	EXPECT_EQ(testValue, static_cast<std::uint8_t>(VirtualTerminalObjectType::PictureGraphic));
 
+	// A picture with missing pixels is not drawn (ISO 11783-6 B.12.2)
+	EXPECT_FALSE(pictureGraphic.get_is_valid(objects));
+	const std::vector<std::uint8_t> pixels(100 * 200, 1);
+	pictureGraphic.set_raw_data(pixels.data(), static_cast<std::uint32_t>(pixels.size()));
 	EXPECT_TRUE(pictureGraphic.get_is_valid(objects));
+
+	// The height follows the width so the picture is not distorted (Table B.41)
+	EXPECT_TRUE(pictureGraphic.set_attribute(static_cast<std::uint8_t>(PictureGraphic::AttributeName::Width), 30, objects, error));
+	EXPECT_EQ(pictureGraphic.get_height(), 60);
 }
 
 TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, NumberVariableTests)

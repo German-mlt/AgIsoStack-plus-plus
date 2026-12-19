@@ -42,7 +42,7 @@ namespace
 	const Bytes colourMapCount{ 0x69, 0x00, 39, 3, 0, 1, 2, 3 }; // id 105, 3 indexes
 	const Bytes macroCommand{ 0x6A, 0x00, 28, 8, 0, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }; // id 106
 	const Bytes pictureFormat{ 0x6B, 0x00, 20, 2, 0, 2, 0, 2, 0, 7, 0, 0, 4, 0, 0, 0, 0, 1, 2, 3, 4 }; // id 107
-	const Bytes keyGroupKeys{ 0x6C, 0x00, 35, 0, 0xFF, 0xFF, 0xFF, 0xFF, 5, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 0 }; // id 108
+	const Bytes keyGroupKeys{ 0x6C, 0x00, 35, 0, 0xFF, 0xFF, 0xFF, 0xFF, 5, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0 }; // id 108, 5 keys and no macros
 	const Bytes windowMaskType{ 0x6D, 0x00, 34, 1, 1, 30, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0 }; // id 109
 	const Bytes macroEvent{ 0x6E, 0x00, 25, 2, 4, 0xFF, 0xFF, 1, 0, 0x6A }; // id 110, reserved event 0
 

@@ -456,7 +456,7 @@ namespace isobus
 		void set_active_mask(std::uint16_t value);
 
 	private:
-		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 16; ///< The fewest bytes of IOP data that can represent this object
+		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 10; ///< The fewest bytes of IOP data that can represent this object
 
 		std::vector<std::string> languageCodes; ///< A list of 2 character language codes, like "en"
 		std::uint16_t activeMask = NULL_OBJECT_ID; ///< The currently active mask for this working set
@@ -716,7 +716,7 @@ namespace isobus
 		void set_hidden(bool value);
 
 	private:
-		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 9; ///< The fewest bytes of IOP data that can represent this object
+		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 10; ///< The fewest bytes of IOP data that can represent this object
 
 		bool hidden = false; ///< The hidden attribute state for this container object. True means it will be hidden when rendered.
 	};
@@ -1717,7 +1717,7 @@ namespace isobus
 		void set_option(Options option, bool value);
 
 	private:
-		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 16; ///< The fewest bytes of IOP data that can represent this object
+		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 17; ///< The fewest bytes of IOP data that can represent this object
 	};
 
 	/// @brief This object is used to format and output a numeric value based on a supplied integer value.
@@ -2928,6 +2928,8 @@ namespace isobus
 			RunLengthEncoded = 2 ///< Data is RLE See Clause B.12.2 Picture Graphic object raw data format and compression
 		};
 
+		static constexpr std::size_t MAX_PIXELS = 4096U * 4096U; ///< Larger pictures are not decoded: a few bytes of run-length data could take gigabytes
+
 		/// @brief Constructor for a picture graphic (bitmap) object
 		PictureGraphic() = default;
 
@@ -3001,6 +3003,10 @@ namespace isobus
 		/// @brief Sets the actual height of the underlying bitmap
 		/// @param[in] value Actual height to set for the underlying bitmap (px)
 		void set_actual_height(std::uint16_t value);
+
+		/// @brief Sets the width of the drawn picture, and its height so the actual width and height ratio is kept (B.12.1)
+		/// @param[in] value The target width of the picture (px)
+		void set_target_width(std::uint16_t value);
 
 		/// @brief Returns the picture's colour format
 		/// @returns The picture colour format
@@ -3563,7 +3569,7 @@ namespace isobus
 		void set_validation_type(ValidationType newValidationType);
 
 	private:
-		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 7; ///< The fewest bytes of IOP data that can represent this object
+		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 6; ///< The fewest bytes of IOP data that can represent this object
 
 		std::string validationString; ///< String containing all valid or invalid character codes
 		ValidationType validationType = ValidationType::ValidCharactersAreListed; ///< Describes how to interpret the validation string

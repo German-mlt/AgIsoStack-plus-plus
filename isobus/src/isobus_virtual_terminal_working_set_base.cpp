@@ -311,6 +311,7 @@ namespace isobus
 									}
 									else
 									{
+										retVal = false;
 										LOG_ERROR("[WS]: Not enough IOP data to parse working set language codes for object " + isobus::to_string(static_cast<int>(decodedID)));
 									}
 								}
@@ -844,14 +845,13 @@ namespace isobus
 						tempObject->set_name_object_id(get_little_endian_uint16(iopData, 4)); // Output string for the object's name/label
 						tempObject->set_key_group_icon(get_little_endian_uint16(iopData, 6));
 
-						// Parse children
+						// Parse children. Both counts come before the lists (Table B.63).
 						const std::uint8_t numberChildrenToFollow = iopData[8];
-						iopLength -= 9;
-						iopData += 9;
+						const std::uint8_t numberOfMacrosToFollow = iopData[9];
+						iopLength -= 10;
+						iopData += 10;
 
-						const std::int64_t iopLengthRemaining = iopLength - numberChildrenToFollow * 2;
-
-						if (iopLength >= iopLengthRemaining)
+						if (iopLength >= static_cast<std::uint32_t>(numberChildrenToFollow) * 2)
 						{
 							if ((numberChildrenToFollow <= KeyGroup::MAX_CHILD_KEYS) ||
 							    tolerate(decodedID, decodedType, "key group with " + isobus::to_string(static_cast<int>(numberChildrenToFollow)) + " keys; only the first " + isobus::to_string(static_cast<int>(KeyGroup::MAX_CHILD_KEYS)) + " are used"))
@@ -865,11 +865,6 @@ namespace isobus
 									iopLength -= 2;
 									iopData += 2;
 								}
-
-								// Now parse macros
-								const std::uint8_t numberOfMacrosToFollow = iopData[0];
-								iopData++;
-								iopLength--;
 
 								retVal = parse_object_macro_reference(tempObject, numberOfMacrosToFollow, iopData, iopLength);
 							}
@@ -950,7 +945,7 @@ namespace isobus
 						const std::size_t lengthOfStringObject = iopData[16];
 						const std::int64_t iopLengthRemaining = iopLength - 17; // Use larger signed int to detect negative rollover
 
-						if (iopLengthRemaining > static_cast<std::uint16_t>(lengthOfStringObject + 2)) // +2 is for enabled byte and number of macros to follow
+						if (iopLengthRemaining >= static_cast<std::int64_t>(lengthOfStringObject + 2)) // +2 is for enabled byte and number of macros to follow
 						{
 							std::string tempString;
 							tempString.reserve(lengthOfStringObject);
@@ -1120,7 +1115,7 @@ namespace isobus
 						iopData += 16;
 						iopLength -= 16;
 
-						if (iopLength >= stringLengthToFollow)
+						if (iopLength > stringLengthToFollow) // The number of macros follows the string
 						{
 							for (std::uint_fast16_t i = 0; i < stringLengthToFollow; i++)
 							{
@@ -1642,201 +1637,98 @@ namespace isobus
 						tempObject->set_width(get_little_endian_uint16(iopData, 3));
 						tempObject->set_actual_width(get_little_endian_uint16(iopData, 5));
 						tempObject->set_actual_height(get_little_endian_uint16(iopData, 7));
-						tempObject->set_height(static_cast<std::uint16_t>(tempObject->get_actual_height() * (static_cast<float>(tempObject->get_width()) / static_cast<float>(tempObject->get_actual_width()))));
+						tempObject->set_target_width(tempObject->get_width());
 
-						// The raw data length is in the header, so a picture whose pixels cannot be
-						// decoded can be skipped. It stays in the pool without pixels (not drawn), so
-						// the objects that reference it still resolve.
+						const std::uint8_t pictureFormat = iopData[9];
+						tempObject->set_options(iopData[10]);
+						tempObject->set_transparency_colour(iopData[11]);
 						const std::uint32_t rawDataBytes = get_little_endian_uint32(iopData, 12);
-						const bool undefinedFormat = iopData[9] > static_cast<std::uint8_t>(PictureGraphic::Format::EightBitColour);
-						const bool oddRunLengthData = (0 != (iopData[10] & (1U << static_cast<std::uint8_t>(PictureGraphic::Options::RunLengthEncoded)))) &&
-						  (0 != (rawDataBytes % 2));
-						if ((undefinedFormat || oddRunLengthData) &&
-						    (iopLength >= 17U + rawDataBytes) &&
-						    tolerate(decodedID, decodedType, undefinedFormat ? ("undefined picture format " + isobus::to_string(static_cast<int>(iopData[9])) + "; not drawn") : "run-length data with an odd number of bytes; not drawn"))
-						{
-							tempObject->set_options(iopData[10] & static_cast<std::uint8_t>(~(1U << static_cast<std::uint8_t>(PictureGraphic::Options::RunLengthEncoded))));
-							tempObject->set_transparency_colour(iopData[11]);
-							const std::uint8_t numberOfMacrosToFollow = iopData[16];
-							iopData += 17U + rawDataBytes;
-							iopLength -= 17U + rawDataBytes;
-							retVal = parse_object_macro_reference(tempObject, numberOfMacrosToFollow, iopData, iopLength);
-						}
-						else if (iopData[9] <= static_cast<std::uint8_t>(PictureGraphic::Format::EightBitColour))
-						{
-							tempObject->set_format(static_cast<PictureGraphic::Format>(iopData[9]));
-							tempObject->set_options(iopData[10]);
-							tempObject->set_transparency_colour(iopData[11]);
-							tempObject->set_number_of_bytes_in_raw_data(get_little_endian_uint32(iopData, 12));
-							const std::uint8_t numberOfMacrosToFollow = iopData[16];
-							iopData += 17;
-							iopLength -= 17;
+						const std::uint8_t numberOfMacrosToFollow = iopData[16];
+						const bool runLengthEncoded = tempObject->get_option(PictureGraphic::Options::RunLengthEncoded);
+						const std::size_t numberOfPixels = static_cast<std::size_t>(tempObject->get_actual_width()) * tempObject->get_actual_height();
+						iopData += 17;
+						iopLength -= 17;
 
-							if (tempObject->get_option(PictureGraphic::Options::RunLengthEncoded))
+						if (iopLength >= rawDataBytes)
+						{
+							// The raw data length is in the header, so a picture whose pixels cannot be
+							// decoded can be skipped. It stays in the pool without pixels (not drawn), so
+							// the objects that reference it still resolve.
+							std::string undecodable;
+
+							if (pictureFormat > static_cast<std::uint8_t>(PictureGraphic::Format::EightBitColour))
 							{
-								if (0 != tempObject->get_number_of_bytes_in_raw_data() % 2)
-								{
-									LOG_ERROR("[WS]: Picture graphic has RLE but an odd number of data bytes. Object: " + isobus::to_string(static_cast<int>(decodedID)));
-								}
-								else
-								{
-									// Decode the RLE
-									std::size_t lineAmountLeft = tempObject->get_actual_width();
-									for (std::uint_fast32_t i = 0; i < (tempObject->get_number_of_bytes_in_raw_data() / 2); i++)
-									{
-										for (std::size_t j = 0; j < iopData[0]; j++)
-										{
-											switch (tempObject->get_format())
-											{
-												case PictureGraphic::Format::EightBitColour:
-												{
-													tempObject->add_raw_data(iopData[1]);
-												}
-												break;
-
-												case PictureGraphic::Format::FourBitColour:
-												{
-													tempObject->add_raw_data(iopData[1] >> 4);
-													lineAmountLeft--;
-
-													if (lineAmountLeft > 0)
-													{
-														//Unused bits at the end of a line are ignored.
-														tempObject->add_raw_data(get_masked_value(iopData[1], 0x0FU));
-														lineAmountLeft--;
-
-														if (0 == lineAmountLeft)
-														{
-															lineAmountLeft = tempObject->get_actual_width();
-														}
-													}
-													else
-													{
-														lineAmountLeft = tempObject->get_actual_width();
-													}
-												}
-												break;
-
-												case PictureGraphic::Format::Monochrome:
-												{
-													for (std::uint_fast8_t k = 0; k < 8U; k++)
-													{
-														tempObject->add_raw_data(static_cast<std::uint8_t>(is_bit_set(iopData[1], get_bit_mask(7 - k))));
-														lineAmountLeft--;
-
-														if (0 == lineAmountLeft)
-														{
-															break;
-														}
-													}
-
-													if (0 == lineAmountLeft)
-													{
-														lineAmountLeft = tempObject->get_actual_width();
-													}
-												}
-												break;
-
-												default:
-													break;
-											}
-										}
-										iopData += 2;
-										iopLength -= 2;
-									}
-								}
+								undecodable = "undefined picture format " + isobus::to_string(static_cast<int>(pictureFormat));
+							}
+							else if (runLengthEncoded && (0 != (rawDataBytes % 2)))
+							{
+								undecodable = "run-length data with an odd number of bytes";
+							}
+							else if (numberOfPixels > PictureGraphic::MAX_PIXELS)
+							{
+								undecodable = "too many pixels: " + isobus::to_string(static_cast<int>(tempObject->get_actual_width())) + " x " + isobus::to_string(static_cast<int>(tempObject->get_actual_height()));
 							}
 							else
 							{
-								if (iopLength >= tempObject->get_number_of_bytes_in_raw_data())
-								{
-									switch (tempObject->get_format())
+								// The decoded picture has one byte per pixel. The unused bits at the end of a
+								// line and the data after the last line are ignored (B.12.2).
+								tempObject->set_format(static_cast<PictureGraphic::Format>(pictureFormat));
+								tempObject->set_number_of_bytes_in_raw_data(rawDataBytes);
+								const std::uint8_t bitsPerPixel = (PictureGraphic::Format::Monochrome == tempObject->get_format()) ? 1 : ((PictureGraphic::Format::FourBitColour == tempObject->get_format()) ? 4 : 8);
+								const std::uint32_t pixelMask = (1U << bitsPerPixel) - 1U;
+								std::vector<std::uint8_t> pixels;
+								std::size_t lineAmountLeft = tempObject->get_actual_width();
+								const auto decodeByte = [&](std::uint8_t value) {
+									for (int shift = 8 - bitsPerPixel; (shift >= 0) && (pixels.size() < numberOfPixels); shift -= bitsPerPixel)
 									{
-										case PictureGraphic::Format::EightBitColour:
+										pixels.push_back(static_cast<std::uint8_t>((value >> shift) & pixelMask));
+										lineAmountLeft--;
+
+										if (0 == lineAmountLeft)
 										{
-											tempObject->set_raw_data(iopData, tempObject->get_number_of_bytes_in_raw_data());
-											iopData += tempObject->get_number_of_bytes_in_raw_data();
-											iopLength -= tempObject->get_number_of_bytes_in_raw_data();
+											lineAmountLeft = tempObject->get_actual_width();
+											break;
 										}
-										break;
+									}
+								};
 
-										case PictureGraphic::Format::FourBitColour:
+								for (std::uint32_t i = 0; (i < rawDataBytes) && (pixels.size() < numberOfPixels); i += (runLengthEncoded ? 2 : 1))
+								{
+									if (runLengthEncoded)
+									{
+										for (std::uint_fast8_t j = 0; j < iopData[i]; j++)
 										{
-											std::size_t lineAmountLeft = tempObject->get_actual_width();
-
-											for (std::uint_fast32_t i = 0; i < tempObject->get_number_of_bytes_in_raw_data(); i++)
-											{
-												tempObject->add_raw_data(iopData[0] >> 4);
-												lineAmountLeft--;
-
-												if (lineAmountLeft > 0)
-												{
-													tempObject->add_raw_data(get_masked_value(iopData[0], 0x0FU));
-													lineAmountLeft--;
-
-													if (0 == lineAmountLeft)
-													{
-														lineAmountLeft = tempObject->get_actual_width();
-													}
-												}
-												else
-												{
-													lineAmountLeft = tempObject->get_actual_width();
-												}
-												iopData++;
-												iopLength--;
-											}
+											decodeByte(iopData[i + 1]);
 										}
-										break;
-
-										case PictureGraphic::Format::Monochrome:
-										{
-											std::size_t lineAmountLeft = tempObject->get_actual_width();
-
-											for (std::uint_fast32_t i = 0; i < tempObject->get_number_of_bytes_in_raw_data(); i++)
-											{
-												for (std::uint_fast8_t j = 0; j < 8U; j++)
-												{
-													tempObject->add_raw_data(static_cast<std::uint8_t>(is_bit_set(iopData[0], get_bit_mask(7 - j))));
-													lineAmountLeft--;
-
-													if (0 == lineAmountLeft)
-													{
-														break;
-													}
-												}
-
-												if (0 == lineAmountLeft)
-												{
-													lineAmountLeft = tempObject->get_actual_width();
-												}
-												iopData++;
-												iopLength--;
-											}
-										}
-										break;
+									}
+									else
+									{
+										decodeByte(iopData[i]);
 									}
 								}
-								else
+								tempObject->set_raw_data(pixels.data(), static_cast<std::uint32_t>(pixels.size()));
+
+								if (pixels.size() < numberOfPixels)
 								{
-									LOG_ERROR("[WS]: Not enough IOP data to deserialize picture graphic's pixel data. Object: " + isobus::to_string(static_cast<int>(decodedID)));
+									undecodable = "data for only " + isobus::to_string(static_cast<int>(pixels.size())) + " of " + isobus::to_string(static_cast<int>(numberOfPixels)) + " pixels";
 								}
 							}
+							iopData += rawDataBytes;
+							iopLength -= rawDataBytes;
 
-							retVal = parse_object_macro_reference(tempObject, numberOfMacrosToFollow, iopData, iopLength);
-
-							if (tempObject->get_raw_data().size() == tempObject->get_actual_width() * tempObject->get_actual_height())
+							if (undecodable.empty() ||
+							    tolerate(decodedID, decodedType, undecodable + "; the picture is not drawn"))
 							{
-								retVal = true;
+								retVal = parse_object_macro_reference(tempObject, numberOfMacrosToFollow, iopData, iopLength);
 							}
 							else
 							{
-								LOG_ERROR("[WS]: Picture graphic object has invalid dimensions compared to its data. Object: " + isobus::to_string(static_cast<int>(decodedID)));
+								LOG_ERROR("[WS]: Picture graphic " + isobus::to_string(static_cast<int>(decodedID)) + " has " + undecodable);
 							}
 						}
 						else
 						{
-							LOG_ERROR("[WS]: Picture graphic format is undefined for object " + isobus::to_string(static_cast<int>(decodedID)));
+							LOG_ERROR("[WS]: Not enough IOP data to deserialize picture graphic's pixel data. Object: " + isobus::to_string(static_cast<int>(decodedID)));
 						}
 					}
 					else
@@ -2063,7 +1955,7 @@ namespace isobus
 						iopData += 5;
 						iopLength -= 5;
 
-						if (iopLength >= validationStringLength)
+						if (iopLength > validationStringLength) // The number of macros follows the string
 						{
 							std::string tempValidationString;
 							tempValidationString.reserve(validationStringLength);
@@ -2423,6 +2315,24 @@ namespace isobus
 							while (numberBytesProcessed < numberBytesToFollow)
 							{
 								auto commandLength = 8;
+								const std::uint32_t bytesLeft = numberBytesToFollow - numberBytesProcessed;
+								std::uint32_t bytesNeeded = 8;
+
+								if (static_cast<std::uint8_t>(Macro::Command::ChangeChildPosition) == iopData[0])
+								{
+									bytesNeeded = 9;
+								}
+								else if (static_cast<std::uint8_t>(Macro::Command::ChangeStringValue) == iopData[0])
+								{
+									bytesNeeded = (bytesLeft >= 5) ? (5U + get_little_endian_uint16(iopData, 3)) : 5U;
+								}
+
+								if (bytesNeeded > bytesLeft)
+								{
+									LOG_ERROR("[WS]: Macro object %u has an incomplete command", decodedID);
+									retVal = false;
+									break;
+								}
 								switch (static_cast<Macro::Command>(iopData[0]))
 								{
 									case Macro::Command::ChangeChildPosition:
@@ -2539,7 +2449,7 @@ namespace isobus
 							tempObject->set_function_type(static_cast<AuxiliaryFunctionType1::FunctionType>(iopData[4]));
 
 							const std::uint8_t numberOfObjectsToFollow = iopData[5];
-							const std::uint8_t numberOfBytesToFollow = numberOfObjectsToFollow * 6;
+							const std::uint32_t numberOfBytesToFollow = numberOfObjectsToFollow * 6;
 							iopData += 6;
 							iopLength -= 6;
 
@@ -2599,7 +2509,7 @@ namespace isobus
 								tempObject->set_input_id(iopData[5]);
 
 								const std::uint8_t numberOfObjectsToFollow = iopData[6];
-								const std::uint8_t numberOfBytesToFollow = numberOfObjectsToFollow * 6;
+								const std::uint32_t numberOfBytesToFollow = numberOfObjectsToFollow * 6;
 								iopData += 7;
 								iopLength -= 7;
 
@@ -2671,7 +2581,7 @@ namespace isobus
 							tempObject->set_function_attribute(AuxiliaryFunctionType2::SingleAssignment, is_bit_set(iopData[4], 0x80U));
 
 							const std::uint8_t numberOfObjectsToFollow = iopData[5];
-							const std::uint8_t numberOfBytesToFollow = numberOfObjectsToFollow * 6;
+							const std::uint32_t numberOfBytesToFollow = numberOfObjectsToFollow * 6;
 							iopData += 6;
 							iopLength -= 6;
 
@@ -2738,7 +2648,7 @@ namespace isobus
 							}
 
 							const std::uint8_t numberOfObjectsToFollow = iopData[5];
-							const std::uint8_t numberOfBytesToFollow = numberOfObjectsToFollow * 6;
+							const std::uint32_t numberOfBytesToFollow = numberOfObjectsToFollow * 6;
 							iopData += 6;
 							iopLength -= 6;
 
