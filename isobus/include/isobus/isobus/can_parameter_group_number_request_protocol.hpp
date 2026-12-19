@@ -87,6 +87,22 @@ namespace isobus
 		/// @returns true if the callback was registered, false if the callback is nullptr or is already registered for the same PGN
 		bool remove_request_for_repetition_rate_callback(std::uint32_t pgn, PGNRequestForRepetitionRateCallback callback, void *parentPointer);
 
+		/// @brief Tells that this control function uses a PGN that carries a group of functions, like the ones of a VT or a TC
+		/// @details Such a PGN is not sent on request: a request for it is answered with a positive acknowledgement
+		/// if it is in use, instead of with a negative one (ISO 11783-3:2018 5.4.6.1). The ones of the transport
+		/// protocols are always in use. Each user of the PGN adds it and removes it.
+		/// @param[in] pgn The PGN that is in use
+		void add_group_function(std::uint32_t pgn);
+
+		/// @brief Tells that a PGN added with `add_group_function` is no longer in use
+		/// @param[in] pgn The PGN that is no longer in use
+		void remove_group_function(std::uint32_t pgn);
+
+		/// @brief Tells, inside of a PGN request callback, if the request was sent to the global address
+		/// @details The answer to a global request goes to the global address too (ISO 11783-3:2018 5.4.3).
+		/// @returns true if the request that is being processed was global, false if it was sent to us only
+		bool get_is_request_global() const;
+
 		/// @brief Returns the number of PGN request callbacks that have been registered with this protocol instance
 		/// @returns The number of PGN request callbacks that have been registered with this protocol instance
 		std::size_t get_number_registered_pgn_request_callbacks() const;
@@ -149,6 +165,11 @@ namespace isobus
 		/// @param[in] parent Provides the context to the actual TP manager object
 		static void process_message(const CANMessage &message, void *parent);
 
+		/// @brief Tells if a PGN carries a group of functions that this control function uses
+		/// @param[in] pgn The PGN to check
+		/// @returns true if it is in use, otherwise false
+		bool is_group_function(std::uint32_t pgn) const;
+
 		/// @brief Sends a message using the acknowledgement PGN
 		/// @param[in] type The type of acknowledgement to send (Ack, vs Nack, etc)
 		/// @param[in] parameterGroupNumber The PGN to acknowledge
@@ -159,6 +180,8 @@ namespace isobus
 		std::shared_ptr<InternalControlFunction> myControlFunction; ///< The internal control function that this protocol will send from
 		std::vector<PGNRequestCallbackInfo> pgnRequestCallbacks; ///< A list of all registered PGN callbacks and the PGN associated with each callback
 		std::vector<PGNRequestForRepetitionRateCallbackInfo> repetitionRateCallbacks; ///< A list of all registered request for repetition rate callbacks and the PGN associated with the callback
+		std::vector<std::uint32_t> groupFunctions; ///< The PGNs that carry a group of functions and are in use
+		bool requestGlobal = false; ///< If the request that is being processed was sent to the global address
 		Mutex pgnRequestMutex; ///< A mutex to protect the callback lists
 	};
 }

@@ -473,6 +473,11 @@ namespace isobus
 		                                            bool &acknowledge,
 		                                            AcknowledgementType &acknowledgementType);
 
+		/// @brief Keeps who asked for a PGN until it is sent: one control function, or everyone
+		/// @param[in] parameterGroupNumber The PGN being requested
+		/// @param[in] requestingControlFunction The control function that is requesting the PGN
+		void add_pending_request(std::uint32_t parameterGroupNumber, std::shared_ptr<ControlFunction> requestingControlFunction);
+
 		// @brief Handles PGN requests for the diagnostic protocol
 		/// @param[in] parameterGroupNumber The PGN being requested
 		/// @param[in] requestingControlFunction The control function that is requesting the PGN
@@ -492,7 +497,7 @@ namespace isobus
 		static void process_flags(std::uint32_t flag, void *parentPointer);
 
 		std::shared_ptr<InternalControlFunction> myControlFunction; ///< The internal control function that this protocol will send from
-		std::map<std::uint32_t, std::shared_ptr<isobus::ControlFunction>> pendingRequests; ///< Keeps track of pending PGN requests
+		std::map<std::uint32_t, std::shared_ptr<isobus::ControlFunction>> pendingRequests; ///< Keeps track of pending PGN requests, `nullptr` for a global one
 		EventCallbackHandle addressViolationEventHandle; ///< Stores the handle from registering for address violation events
 		NetworkType networkType; ///< The diagnostic network type that this protocol will use
 		std::vector<DiagnosticTroubleCode> activeDTCList; ///< Keeps track of all the active DTCs

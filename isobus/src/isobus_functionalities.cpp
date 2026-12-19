@@ -851,9 +851,15 @@ namespace isobus
 
 		if (static_cast<std::uint32_t>(CANLibParameterGroupNumber::ControlFunctionFunctionalities) == parameterGroupNumber)
 		{
-			acknowledge = false;
-			targetInterface->txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::ControlFunctionFunctionalitiesMessage));
-			retVal = true;
+			auto &functionalitiesMutex = targetInterface->functionalitiesMutex;
+			LOCK_GUARD(Mutex, functionalitiesMutex);
+			if (!targetInterface->supportedFunctionalities.empty())
+			{
+				acknowledge = false;
+				targetInterface->txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::ControlFunctionFunctionalitiesMessage));
+				retVal = true;
+			}
+			// Otherwise there is nothing to tell, and the request is answered as not supported
 		}
 		return retVal;
 	}

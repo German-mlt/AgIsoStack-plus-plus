@@ -9,6 +9,7 @@
 #include "isobus/isobus/isobus_task_controller_client.hpp"
 
 #include "isobus/isobus/can_general_parameter_group_numbers.hpp"
+#include "isobus/isobus/can_parameter_group_number_request_protocol.hpp"
 #include "isobus/isobus/can_network_manager.hpp"
 #include "isobus/isobus/can_stack_logger.hpp"
 #include "isobus/isobus/isobus_standard_data_description_indices.hpp"
@@ -61,6 +62,10 @@ namespace isobus
 
 		if (!initialized)
 		{
+			if (const auto requestProtocol = myControlFunction->get_pgn_request_protocol().lock())
+			{
+				requestProtocol->add_group_function(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProcessData));
+			}
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
 			if (spawnThread)
 			{
@@ -265,6 +270,10 @@ namespace isobus
 				CANNetworkManager::CANNetwork.remove_global_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProcessData), process_rx_message, this);
 			}
 
+			if (const auto requestProtocol = myControlFunction->get_pgn_request_protocol().lock())
+			{
+				requestProtocol->remove_group_function(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProcessData));
+			}
 			shouldTerminate = true;
 
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO

@@ -9,6 +9,7 @@
 
 #include "isobus/isobus/isobus_virtual_terminal_client.hpp"
 #include "isobus/isobus/can_general_parameter_group_numbers.hpp"
+#include "isobus/isobus/can_parameter_group_number_request_protocol.hpp"
 #include "isobus/isobus/can_network_manager.hpp"
 #include "isobus/isobus/can_stack_logger.hpp"
 #include "isobus/utility/platform_endianness.hpp"
@@ -48,6 +49,10 @@ namespace isobus
 
 		if (!initialized)
 		{
+			if (const auto requestProtocol = myControlFunction->get_pgn_request_protocol().lock())
+			{
+				requestProtocol->add_group_function(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUtoVirtualTerminal));
+			}
 			if (nullptr != partnerControlFunction)
 			{
 				partnerControlFunction->add_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU), process_rx_message, this);
@@ -104,6 +109,10 @@ namespace isobus
 				CANNetworkManager::CANNetwork.remove_global_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::Acknowledge), process_rx_message, this);
 			}
 
+			if (const auto requestProtocol = myControlFunction->get_pgn_request_protocol().lock())
+			{
+				requestProtocol->remove_group_function(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUtoVirtualTerminal));
+			}
 			shouldTerminate = true;
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
 			if (nullptr != workerThread)
