@@ -72,6 +72,11 @@ public:
 		largeFontSizesBitfield = largeFontsBitfield;
 	}
 
+	void test_wrapper_set_supported_font_styles(std::uint8_t styles)
+	{
+		fontStylesBitfield = styles;
+	}
+
 	void test_wrapper_set_state(VirtualTerminalClient::StateMachineState value)
 	{
 		VirtualTerminalClient::set_state(value);
@@ -493,7 +498,8 @@ TEST_F(VirtualTerminalTest, FontRemapping)
 	EXPECT_EQ(clientUnderTest.test_wrapper_remap_font_to_scale(VirtualTerminalClient::FontSize::Size16x16, 1.5f), VirtualTerminalClient::FontSize::Size16x24);
 
 	// Set and test supported Fonts
-	clientUnderTest.test_wrapper_set_supported_fonts(0x55, 0x55); // 0x55 = 01010101
+	// ISO 11783-6 D.7: bit 0 is 8x8 in the first byte and 32x48 in the second one. 6x8 has no bit.
+	clientUnderTest.test_wrapper_set_supported_fonts(0x2A, 0x55);
 
 	// Small fonts
 	EXPECT_EQ(true, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size6x8));
@@ -531,9 +537,21 @@ TEST_F(VirtualTerminalTest, FontRemapping)
 	EXPECT_EQ(VirtualTerminalClient::FontSize::Size96x128, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size128x128));
 	EXPECT_EQ(VirtualTerminalClient::FontSize::Size128x192, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size128x192));
 
-	clientUnderTest.test_wrapper_set_supported_fonts(0xAA, 0xAA); // 0xAA = 10101010
+	// More than one size missing in a row
+	clientUnderTest.test_wrapper_set_supported_fonts(0x02, 0x00);
+	EXPECT_EQ(VirtualTerminalClient::FontSize::Size8x12, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size128x192));
+	clientUnderTest.test_wrapper_set_supported_fonts(0x00, 0x00);
+	EXPECT_EQ(VirtualTerminalClient::FontSize::Size6x8, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size24x32));
+
+	// Font styles
+	clientUnderTest.test_wrapper_set_supported_font_styles(0x09);
+	EXPECT_EQ(true, clientUnderTest.get_font_style_supported(VirtualTerminalClient::FontStyleBits::Bold));
+	EXPECT_EQ(false, clientUnderTest.get_font_style_supported(VirtualTerminalClient::FontStyleBits::Underlined));
+	EXPECT_EQ(true, clientUnderTest.get_font_style_supported(VirtualTerminalClient::FontStyleBits::Italic));
+
+	clientUnderTest.test_wrapper_set_supported_fonts(0x55, 0xAA);
 	// Small fonts
-	EXPECT_EQ(false, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size6x8));
+	EXPECT_EQ(true, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size6x8));
 	EXPECT_EQ(true, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size8x8));
 	EXPECT_EQ(false, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size8x12));
 	EXPECT_EQ(true, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size12x16));

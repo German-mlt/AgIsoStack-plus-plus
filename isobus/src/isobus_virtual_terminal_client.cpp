@@ -1074,6 +1074,11 @@ namespace isobus
 		switch (value)
 		{
 			case FontSize::Size6x8:
+			{
+				retVal = true; // The default font, it has no bit (ISO 11783-6 D.7)
+			}
+			break;
+
 			case FontSize::Size8x8:
 			case FontSize::Size8x12:
 			case FontSize::Size12x16:
@@ -1082,7 +1087,7 @@ namespace isobus
 			case FontSize::Size24x32:
 			case FontSize::Size32x32:
 			{
-				retVal = (0 != (smallFontSizesBitfield & (1 << static_cast<std::uint8_t>(value))));
+				retVal = (0 != (smallFontSizesBitfield & (1 << (static_cast<std::uint8_t>(value) - static_cast<std::uint8_t>(FontSize::Size8x8)))));
 			}
 			break;
 
@@ -1103,7 +1108,7 @@ namespace isobus
 
 	bool VirtualTerminalClient::get_font_style_supported(FontStyleBits value) const
 	{
-		return (0 != (static_cast<std::uint8_t>(value) & fontStylesBitfield));
+		return (0 != ((1 << static_cast<std::uint8_t>(value)) & fontStylesBitfield));
 	}
 
 	VirtualTerminalClient::GraphicMode VirtualTerminalClient::get_graphic_mode() const
@@ -3603,7 +3608,7 @@ namespace isobus
 
 		while ((!get_font_size_supported(retVal)) && (FontSize::Size6x8 != retVal))
 		{
-			retVal = static_cast<FontSize>(static_cast<std::uint8_t>(originalFont) - 1);
+			retVal = static_cast<FontSize>(static_cast<std::uint8_t>(retVal) - 1);
 		}
 		return retVal;
 	}
