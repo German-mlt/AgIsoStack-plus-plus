@@ -16,6 +16,7 @@
 #include "isobus/isobus/isobus_data_dictionary.hpp"
 #include "isobus/utility/system_timing.hpp"
 
+#include <algorithm>
 #include <cassert>
 
 namespace isobus
@@ -99,6 +100,16 @@ namespace isobus
 	{
 		LOG_DEBUG("[TC Server]: Sending set value to client %hhu for DDI %s element %hu with value %s", clientControlFunction->get_address(), DataDictionary::ddi_to_string(dataDescriptionIndex).c_str(), elementNumber, DataDictionary::format_value_with_ddi(dataDescriptionIndex, processDataValue).c_str());
 		return send_measurement_command(clientControlFunction, static_cast<std::uint8_t>(ProcessDataCommands::Value), dataDescriptionIndex, elementNumber, processDataValue);
+	}
+
+	bool TaskControllerServer::get_latest_structure_label(std::shared_ptr<ControlFunction>, std::vector<std::uint8_t> &, std::vector<std::uint8_t> &)
+	{
+		return false;
+	}
+
+	bool TaskControllerServer::get_latest_localization_label(std::shared_ptr<ControlFunction>, std::array<std::uint8_t, 7> &)
+	{
+		return false;
 	}
 
 	void TaskControllerServer::set_task_totals_active(bool isTaskActive)
@@ -198,7 +209,7 @@ namespace isobus
 			}
 		}
 
-		if (shouldSendStatus && send_status_message())
+		if (shouldSendStatus && statusMessageAllowed && send_status_message())
 		{
 			lastStatusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
 		}
@@ -361,7 +372,10 @@ namespace isobus
 													}
 												}
 
-												if (get_is_stored_device_descriptor_object_pool_by_structure_label(rxMessage.get_source_control_function(), structureLabel, extendedStructureLabel))
+												const bool isLatestRequested = extendedStructureLabel.empty() &&
+												  std::all_of(structureLabel.begin(), structureLabel.end(), [](std::uint8_t labelByte) { return 0xFF == labelByte; });
+
+												if (isLatestRequested ? get_latest_structure_label(rxMessage.get_source_control_function(), structureLabel, extendedStructureLabel) : get_is_stored_device_descriptor_object_pool_by_structure_label(rxMessage.get_source_control_function(), structureLabel, extendedStructureLabel))
 												{
 													LOG_INFO("[TC Server]:Client %hhu structure label(s) matched.", rxMessage.get_source_control_function()->get_address());
 													send_structure_label(rxMessage.get_source_control_function(), structureLabel, extendedStructureLabel);
@@ -384,8 +398,10 @@ namespace isobus
 										{
 											if (nullptr != get_active_client(rxMessage.get_source_control_function()))
 											{
-												const std::array<std::uint8_t, 7> localizationLabel = { rxData.at(1), rxData.at(2), rxData.at(3), rxData.at(4), rxData.at(5), rxData.at(6), rxData.at(7) };
-												if (get_is_stored_device_descriptor_object_pool_by_localization_label(rxMessage.get_source_control_function(), localizationLabel))
+												std::array<std::uint8_t, 7> localizationLabel = { rxData.at(1), rxData.at(2), rxData.at(3), rxData.at(4), rxData.at(5), rxData.at(6), rxData.at(7) };
+												const bool isLatestRequested = std::all_of(localizationLabel.begin(), localizationLabel.end(), [](std::uint8_t labelByte) { return 0xFF == labelByte; });
+
+												if (isLatestRequested ? get_latest_localization_label(rxMessage.get_source_control_function(), localizationLabel) : get_is_stored_device_descriptor_object_pool_by_localization_label(rxMessage.get_source_control_function(), localizationLabel))
 												{
 													LOG_INFO("[TC Server]:Client %hhu localization label matched.", rxMessage.get_source_control_function()->get_address());
 													send_localization_label(rxMessage.get_source_control_function(), localizationLabel);
@@ -847,9 +863,14 @@ namespace isobus
 			retVal = send_process_data_to_client(clientControlFunction,
 			                                     payload.data(),
 			                                     payload.size(),
-			                                     static_cast<std::uint8_t>(ProcessDataCommands::SetValueAndAcknowledge) == commandValue ? CANIdentifier::CANPriority::Priority3 : CANIdentifier::CANPriority::Priority5);
+			                                     ((static_cast<std::uint8_t>(ProcessDataCommands::SetValueAndAcknowledge) == commandValue) || (static_cast<std::uint8_t>(ProcessDataCommands::Value) == commandValue)) ? CANIdentifier::CANPriority::Priority3 : CANIdentifier::CANPriority::Priority5);
 		}
 		return retVal;
+	}
+
+	void TaskControllerServer::set_status_message_allowed(bool isAllowed)
+	{
+		statusMessageAllowed = isAllowed;
 	}
 
 	bool TaskControllerServer::send_status_message() const
@@ -930,7 +951,9 @@ namespace isobus
 	{
 		bool retVal = false;
 
-		if (nullptr != clientControlFunction)
+		// Before its first status message this server is not in service: a client of
+		// an earlier session finds that out by the missing status message.
+		if ((nullptr != clientControlFunction) && statusMessageAllowed)
 		{
 			const std::array<std::uint8_t, CAN_DATA_LENGTH> payload = {
 				static_cast<std::uint8_t>(AcknowledgementType::Negative),

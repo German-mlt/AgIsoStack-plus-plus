@@ -196,6 +196,21 @@ namespace isobus
 		/// @returns Whether or not the DDOP is stored in NVM.
 		virtual bool get_is_stored_device_descriptor_object_pool_by_localization_label(std::shared_ptr<ControlFunction> clientControlFunction, const std::array<std::uint8_t, 7> &localizationLabel) = 0;
 
+		/// @brief Tells the structure labels of the latest device descriptor object pool stored for a client.
+		/// @details A client asks for them with a structure label whose 7 bytes are 0xFF (ISO 11783-10:2015 B.6.2).
+		/// @param[in] clientControlFunction The client that is asking
+		/// @param[out] structureLabel Its 7 bytes
+		/// @param[out] extendedStructureLabel Its extended label, if it has one
+		/// @returns true if there is one, otherwise false
+		virtual bool get_latest_structure_label(std::shared_ptr<ControlFunction> clientControlFunction, std::vector<std::uint8_t> &structureLabel, std::vector<std::uint8_t> &extendedStructureLabel);
+
+		/// @brief Tells the localization label of the latest device descriptor object pool stored for a client.
+		/// @details A client asks for it with a localization label whose 7 bytes are 0xFF (ISO 11783-10:2015 B.6.4).
+		/// @param[in] clientControlFunction The client that is asking
+		/// @param[out] localizationLabel Its 7 bytes
+		/// @returns true if there is one, otherwise false
+		virtual bool get_latest_localization_label(std::shared_ptr<ControlFunction> clientControlFunction, std::array<std::uint8_t, 7> &localizationLabel);
+
 		/// @brief This function will be called by the server when the client wants to transfer its DDOP to the server and needs to know
 		/// if the server has enough memory available to store the DDOP.
 		/// You should implement this function to return whether or not the server has enough memory available to store the DDOP.
@@ -502,6 +517,11 @@ namespace isobus
 		/// @returns true if the message was sent, otherwise false
 		bool send_status_message() const;
 
+		/// @brief Holds the Task Controller Status message, which also tells the clients that they may connect.
+		/// @details It is allowed by default. A TC begins to send it 6 s after its address claim (ISO 11783-10:2015 6.6.1).
+		/// @param[in] isAllowed If update() may send it
+		void set_status_message_allowed(bool isAllowed);
+
 		/// @brief Sends the version message to a client
 		/// @param[in] clientControlFunction The control function to send the message to
 		/// @returns true if the message was sent, otherwise false
@@ -604,6 +624,7 @@ namespace isobus
 		std::mutex messagesMutex; ///< A mutex used to protect the rxMessageQueue.
 #endif
 		std::uint32_t lastStatusMessageTimestamp_ms = 0; ///< The timestamp of the last status message sent on the bus
+		bool statusMessageAllowed = true; ///< If update() may send the status message
 		bool statusUpdatePending = false; ///< Flag to indicate a status update should be sent after minimum interval.
 
 		const TaskControllerVersion reportedVersion; ///< The version of the TC that will be reported to the clients.

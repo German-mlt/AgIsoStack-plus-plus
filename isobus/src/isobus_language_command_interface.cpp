@@ -82,6 +82,11 @@ namespace isobus
 		return myPartner;
 	}
 
+	void LanguageCommandInterface::set_source_filter(std::function<bool(std::shared_ptr<ControlFunction>)> filter)
+	{
+		sourceFilter = std::move(filter);
+	}
+
 	bool LanguageCommandInterface::get_initialized() const
 	{
 		return initialized;
@@ -105,9 +110,9 @@ namespace isobus
 
 	bool LanguageCommandInterface::send_language_command()
 	{
-		if ((languageCode.length() < 2) || (countryCode.length() < 2))
+		if (languageCode.length() < 2)
 		{
-			LOG_ERROR("[VT/TC]: Language command interface is missing language or country code, and will not send a language command.");
+			LOG_ERROR("[VT/TC]: Language command interface is missing the language code, and will not send a language command.");
 			return false;
 		}
 		std::array<std::uint8_t, CAN_DATA_LENGTH> buffer{
@@ -124,8 +129,9 @@ namespace isobus
 			                          (static_cast<std::uint8_t>(forceUnitSystem) << 2) |
 			                          (static_cast<std::uint8_t>(pressureUnitSystem) << 4) |
 			                          (static_cast<std::uint8_t>(temperatureUnitSystem) << 6)),
-			static_cast<std::uint8_t>(countryCode[0]),
-			static_cast<std::uint8_t>(countryCode[1])
+			// Two bytes of 0xFF: the country is not known (see process_rx_message)
+			static_cast<std::uint8_t>((countryCode.length() < 2) ? 0xFF : countryCode[0]),
+			static_cast<std::uint8_t>((countryCode.length() < 2) ? 0xFF : countryCode[1])
 		};
 		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::LanguageCommand),
 		                                                      buffer.data(),
@@ -332,7 +338,9 @@ namespace isobus
 		    (CAN_DATA_LENGTH <= message.get_data_length()) &&
 		    (static_cast<std::uint32_t>(CANLibParameterGroupNumber::LanguageCommand) == message.get_identifier().get_parameter_group_number()) &&
 		    ((nullptr == parentInterface->myPartner) ||
-		     (message.get_source_control_function()->get_NAME() == parentInterface->myPartner->get_NAME())))
+		     (message.get_source_control_function()->get_NAME() == parentInterface->myPartner->get_NAME())) &&
+		    ((!parentInterface->sourceFilter) ||
+		     parentInterface->sourceFilter(message.get_source_control_function())))
 		{
 			const auto &data = message.get_data();
 			parentInterface->languageCommandTimestamp_ms = SystemTiming::get_timestamp_ms();

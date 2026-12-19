@@ -13,6 +13,7 @@
 #include "isobus/isobus/can_callbacks.hpp"
 #include "isobus/isobus/can_message.hpp"
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -169,6 +170,13 @@ namespace isobus
 		/// @brief Returns the current partner being used by the interface
 		/// @return The current partner being used by the interface, or nullptr if none
 		std::shared_ptr<PartneredControlFunction> get_partner() const;
+
+		/// @brief Decides whose Language Commands are used. Meant for a server without a partner.
+		/// @details A server has a setup of its own: a VT never takes the one of another VT, and a TC takes
+		/// the one of the primary VT only (ISO 11783-10:2015 6.5 a). Without a filter, any of them is used.
+		/// @param[in] filter Returns `true` if the Language Command of that control function is to be used.
+		/// It is called from the thread that processes the CAN messages.
+		void set_source_filter(std::function<bool(std::shared_ptr<ControlFunction>)> filter);
 
 		/// @brief Returns if initialize has been called yet
 		/// @return `true` if initialize has been called, otherwise false
@@ -332,6 +340,7 @@ namespace isobus
 		                                void *parentPointer);
 
 		std::shared_ptr<InternalControlFunction> myControlFunction; ///< The control function to send messages as
+		std::function<bool(std::shared_ptr<ControlFunction>)> sourceFilter; ///< Whose Language Commands are used, if not everyone's
 		std::shared_ptr<PartneredControlFunction> myPartner; ///< The partner to talk to, or nullptr to listen to all CFs
 		std::string countryCode; ///< The last received alpha-2 country code as specified by ISO 3166-1, such as "NL, FR, GB, US, DE".
 		std::string languageCode; ///< The last received language code, such as "en", "es", "de", etc.
