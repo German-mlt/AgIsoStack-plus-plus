@@ -305,7 +305,7 @@ namespace isobus
 		virtual bool delete_all_extended_versions(NAME clientNAME) = 0;
 
 		/// @brief This function is called when the client wants the server to deactivate its object pool.
-		/// You should treat this as a disconnection by the client, as it may be moving to another VT.
+		/// The Working Set stays connected and may send another pool (ISO 11783-6 4.6.10.3, C.2.2 c4).
 		/// @attention This does not mean to delete the pool from non-volatile memory!!! This only deactivates the active pool.
 		/// @details This command is used to delete the entire object pool of this Working Set from volatile storage.
 		/// This command can be used by an implement when it wants to move its object pool to another VT,
@@ -315,6 +315,19 @@ namespace isobus
 		virtual bool delete_object_pool(NAME clientNAME) = 0;
 
 		//------------ Optional functions you can override --------------------
+
+		/// @brief Why an object pool was deleted from volatile memory without the client asking for it
+		enum class ObjectPoolRejection
+		{
+			ParseError, ///< There is an error in the object pool, or in an update
+			OutOfMemory ///< The VT ran out of memory during the transfer
+		};
+
+		/// @brief This function is called after an object pool was deleted because of an error.
+		/// The VT should inform the operator and indicate the reason (ISO 11783-6 C.2.5, C.2.6).
+		/// @param[in] workingSet The Working Set that has no object pool now
+		/// @param[in] reason Why the object pool was deleted
+		virtual void on_object_pool_rejected(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, ObjectPoolRejection reason);
 
 		/// @brief If you want to override the graphics mode from its default 256 color mode, you can override this function.
 		/// Though, that would be unusual.
@@ -403,6 +416,15 @@ namespace isobus
 		virtual void on_colour_table_changed(
 		  std::shared_ptr<VirtualTerminalServerManagedWorkingSet>,
 		  const std::array<VTColourVector, 256> &) {}
+		/// @brief Enumerates the bit indices of byte 7 in the End of Object Pool response (ISO 11783-6 C.2.5)
+		enum class ObjectPoolErrorBit : std::uint8_t
+		{
+			MethodOrAttributeNotSupported = 0,
+			UnknownObjectReference = 1,
+			AnyOtherError = 2,
+			PoolDeleted = 3 ///< The object pool was deleted from volatile memory
+		};
+
 		/// @brief Enumerates the bit indices of the error fields that can be set in a change active mask response
 		enum class ChangeActiveMaskErrorBit : std::uint8_t
 		{

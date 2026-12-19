@@ -39,6 +39,15 @@ namespace isobus
 	{
 		if (nullptr == objectPoolProcessingThread)
 		{
+			receivedObjects.reset(new ReceivedObjects());
+			receivedObjects->set_parse_policy(get_parse_policy());
+			receivedObjects->workingSetID = workingSetID;
+			receivedObjects->specialControlsID = specialControlsID;
+			receivedObjects->firstFile = parsedIopFileCount;
+			for (std::size_t i = parsedIopFileCount; i < iopFilesRawData.size(); i++)
+			{
+				receivedObjects->files.emplace_back(iopFilesRawData[i].data(), static_cast<std::uint32_t>(iopFilesRawData[i].size()));
+			}
 			// Publish ownership before launching; otherwise the previous Joined
 			// state can expose the tree while a second parse is starting.
 			set_object_pool_processing_state(ObjectPoolProcessingThreadState::Running);
@@ -48,14 +57,52 @@ namespace isobus
 
 	void VirtualTerminalServerManagedWorkingSet::replace_object_pool_data(const std::vector<std::uint8_t> &data)
 	{
-		join_parsing_thread();
-		// Hide the previous tree from runtime readers before replacing it.
-		set_object_pool_processing_state(ObjectPoolProcessingThreadState::Running);
+		clear_object_pool();
+		iopSize = static_cast<std::uint32_t>(data.size());
+		add_iop_raw_data(data);
+	}
+
+	void VirtualTerminalServerManagedWorkingSet::delete_object_pool()
+	{
+		clear_object_pool();
+		objectPoolDeleted = true;
+	}
+
+	bool VirtualTerminalServerManagedWorkingSet::get_is_object_pool_deleted() const
+	{
+		return objectPoolDeleted && iopFilesRawData.empty() && (0 == iopSize);
+	}
+
+	bool VirtualTerminalServerManagedWorkingSet::get_is_object_pool_in_use() const
+	{
+		return objectPoolInUse;
+	}
+
+	const std::vector<std::uint16_t> &VirtualTerminalServerManagedWorkingSet::get_updated_object_ids() const
+	{
+		return updatedObjectIDs;
+	}
+
+	void VirtualTerminalServerManagedWorkingSet::clear_object_pool()
+	{
+		if ((nullptr != objectPoolProcessingThread) && (objectPoolProcessingThread->joinable()))
+		{
+			objectPoolProcessingThread->join();
+		}
+		objectPoolProcessingThread = nullptr;
+		receivedObjects = nullptr;
+		updatedObjectIDs.clear();
+		objectPoolInUse = false;
+		objectPoolDeleted = false;
 		vtObjectTree.clear();
 		iopFilesRawData.clear();
+		objectRecords.clear();
+		clear_parse_issues();
+		parsedIopFileCount = 0;
 		transferredIopSize = 0;
-		iopSize = static_cast<std::uint32_t>(data.size());
+		iopSize = 0;
 		workingSetID = NULL_OBJECT_ID;
+		specialControlsID = NULL_OBJECT_ID;
 		faultingObjectID = NULL_OBJECT_ID;
 		selectedColourMap = NULL_OBJECT_ID;
 		selectedColourPalette = NULL_OBJECT_ID;
@@ -63,7 +110,9 @@ namespace isobus
 		focusedObject = NULL_OBJECT_ID;
 		focusedObjectOpenForInput = false;
 		poolTransferOutOfMemory = false;
-		add_iop_raw_data(data);
+		wasLoadedFromNonVolatileMemory = false;
+		pendingLoadVersionResponseFunction = 0;
+		set_object_pool_processing_state(ObjectPoolProcessingThreadState::None);
 	}
 
 	void VirtualTerminalServerManagedWorkingSet::join_parsing_thread()
@@ -72,8 +121,64 @@ namespace isobus
 		{
 			objectPoolProcessingThread->join();
 			objectPoolProcessingThread = nullptr;
+			updatedObjectIDs.clear();
+			if (ObjectPoolProcessingThreadState::Success == get_object_pool_processing_state())
+			{
+				merge_received_objects();
+			}
+			else
+			{
+				take_parse_issues(*receivedObjects);
+			}
+			receivedObjects = nullptr;
 			set_object_pool_processing_state(ObjectPoolProcessingThreadState::Joined);
 		}
+	}
+
+	void VirtualTerminalServerManagedWorkingSet::merge_received_objects()
+	{
+		take_parse_issues(*receivedObjects);
+		const bool specialControlsReceived = receivedObjects->vtObjectTree.end() != receivedObjects->vtObjectTree.find(receivedObjects->specialControlsID);
+		for (auto &received : receivedObjects->vtObjectTree)
+		{
+			if (objectPoolInUse)
+			{
+				updatedObjectIDs.push_back(received.first);
+			}
+			vtObjectTree[received.first] = received.second;
+		}
+		for (const auto &record : receivedObjects->objectRecords)
+		{
+			objectRecords[record.first] = record.second;
+		}
+		parsedIopFileCount = receivedObjects->firstFile + receivedObjects->files.size();
+		workingSetID = receivedObjects->workingSetID;
+		specialControlsID = receivedObjects->specialControlsID;
+		if (specialControlsReceived)
+		{
+			apply_working_set_special_controls();
+		}
+		if (!updatedObjectIDs.empty())
+		{
+			compact_raw_data();
+		}
+		objectPoolInUse = true;
+	}
+
+	void VirtualTerminalServerManagedWorkingSet::compact_raw_data()
+	{
+		std::vector<std::uint8_t> objects;
+		for (auto &entry : objectRecords)
+		{
+			auto &record = entry.second;
+			const auto begin = iopFilesRawData[record.file].begin() + static_cast<std::ptrdiff_t>(record.offset);
+			record.file = 0;
+			record.offset = objects.size();
+			objects.insert(objects.end(), begin, begin + static_cast<std::ptrdiff_t>(record.length));
+		}
+		iopFilesRawData.erase(iopFilesRawData.begin(), iopFilesRawData.begin() + static_cast<std::ptrdiff_t>(parsedIopFileCount));
+		iopFilesRawData.insert(iopFilesRawData.begin(), std::move(objects));
+		parsedIopFileCount = 1;
 	}
 
 	bool VirtualTerminalServerManagedWorkingSet::get_any_object_pools() const
@@ -268,34 +373,28 @@ namespace isobus
 
 	void VirtualTerminalServerManagedWorkingSet::worker_thread_function()
 	{
-		if (!iopFilesRawData.empty())
+		// An End of Object Pool with nothing new confirms again the pool in use (C.2.2 c3: the client
+		// repeats it when it missed the response). Without a pool it is an error.
+		bool success = !receivedObjects->files.empty() || objectPoolInUse;
+
+		LOG_INFO("[WS]: Beginning parsing of object pool. This pool has " +
+		         isobus::to_string(static_cast<int>(receivedObjects->files.size())) +
+		         " IOP components.");
+		for (std::size_t i = 0; success && (i < receivedObjects->files.size()); i++)
 		{
-			bool lSuccess = true;
+			receivedObjects->currentIopFile = receivedObjects->firstFile + i;
+			success = receivedObjects->parse_iop_into_objects(receivedObjects->files[i].first, receivedObjects->files[i].second);
+		}
 
-			set_object_pool_processing_state(ObjectPoolProcessingThreadState::Running);
-			clear_parse_issues(); // Each parse reports only its own issues.
-			LOG_INFO("[WS]: Beginning parsing of object pool. This pool has " +
-			         isobus::to_string(static_cast<int>(iopFilesRawData.size())) +
-			         " IOP components.");
-			for (std::size_t i = 0; i < iopFilesRawData.size(); i++)
-			{
-				if (!parse_iop_into_objects(iopFilesRawData[i].data(), static_cast<std::uint32_t>(iopFilesRawData[i].size())))
-				{
-					lSuccess = false;
-					break;
-				}
-			}
-
-			if (lSuccess)
-			{
-				LOG_INFO("[WS]: Object pool successfully parsed.");
-				set_object_pool_processing_state(ObjectPoolProcessingThreadState::Success);
-			}
-			else
-			{
-				LOG_ERROR("[WS]: Object pool failed to be parsed.");
-				set_object_pool_processing_state(ObjectPoolProcessingThreadState::Fail);
-			}
+		{
+			const std::lock_guard<std::mutex> lock(managedWorkingSetMutex);
+			faultingObjectID = receivedObjects->faultingObjectID;
+			faultingObjectType = receivedObjects->faultingObjectType;
+		}
+		if (success)
+		{
+			LOG_INFO("[WS]: Object pool successfully parsed.");
+			set_object_pool_processing_state(ObjectPoolProcessingThreadState::Success);
 		}
 		else
 		{

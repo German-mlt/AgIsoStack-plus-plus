@@ -92,6 +92,10 @@ namespace isobus
 		/// @returns The number of discrete IOP file chunks that have been added to the object pool
 		std::size_t get_number_iop_files() const;
 
+		/// @brief Returns the bytes of raw IOP data that this working set holds, parsed or not
+		/// @returns The bytes of raw IOP data that this working set holds, parsed or not
+		std::uint64_t get_iop_raw_data_size() const;
+
 		/// @brief Returns IOP file data by index of IOP file
 		/// @param[in] index The index of the IOP file to retrieve
 		/// @returns The IOP file data by index of IOP file
@@ -145,13 +149,31 @@ namespace isobus
 		                                  std::uint8_t *&iopData,
 		                                  std::uint32_t &iopLength) const;
 
+		/// @brief Selects the colour map and palette of the Working Set Special Controls object, if there is a valid one
+		void apply_working_set_special_controls();
+
+		/// @brief Takes the parse issues of objects that were parsed apart from this pool
+		/// @param[in] received Where the objects were parsed. Its issues replace the ones that this pool has for the same objects
+		void take_parse_issues(VirtualTerminalWorkingSetBase &received);
+
+		/// @brief Where the raw record of an object is inside iopFilesRawData
+		struct ObjectRecord
+		{
+			std::size_t file; ///< Index in iopFilesRawData
+			std::size_t offset; ///< First byte of the record
+			std::size_t length; ///< Length of the record in bytes
+		};
+
 		std::mutex managedWorkingSetMutex; ///< A mutex to protect the interface of the managed working set
 		VTColourTable workingSetColourTable; ///< This working set's colour table
 		std::uint32_t iopSize = 0; ///< Total size of the IOP in bytes
 		std::uint32_t transferredIopSize = 0; ///< Total number of IOP bytes transferred
 		std::map<std::uint16_t, std::shared_ptr<VTObject>> vtObjectTree; ///< The C++ object representation (deserialized) of the object pool being managed
 		std::vector<std::vector<std::uint8_t>> iopFilesRawData; ///< Raw IOP File data from the client
+		std::map<std::uint16_t, ObjectRecord> objectRecords; ///< The last raw record received for each object
+		std::size_t currentIopFile = 0; ///< Index in iopFilesRawData of the data being parsed
 		std::uint16_t workingSetID = NULL_OBJECT_ID; ///< Stores the object ID of the working set object itself
+		std::uint16_t specialControlsID = NULL_OBJECT_ID; ///< Stores the object ID of the only Working Set Special Controls object
 		std::uint16_t faultingObjectID = NULL_OBJECT_ID; ///< Stores the faulting object ID to send to a client when parsing the pool fails
 		std::uint8_t faultingObjectType = 0xFF; ///< Type from the failing raw object header
 		std::uint16_t selectedColourMap = NULL_OBJECT_ID; ///< Active per-Working-Set colour remapping

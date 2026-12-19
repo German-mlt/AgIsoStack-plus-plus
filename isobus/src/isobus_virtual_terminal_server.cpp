@@ -318,6 +318,10 @@ namespace isobus
 		return languageCommandInterface;
 	}
 
+	void VirtualTerminalServer::on_object_pool_rejected(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &, ObjectPoolRejection)
+	{
+	}
+
 	bool VirtualTerminalServer::check_if_source_is_managed(const CANMessage &message)
 	{
 		// Check if we're managing this CF
@@ -675,7 +679,10 @@ namespace isobus
 				const auto existing = std::find_if(managedWorkingSetList.begin(), managedWorkingSetList.end(),
 				  [&](const auto &pool) { return pool && pool->is_master(message.get_source_control_function()); });
 				const auto owner = existing == managedWorkingSetList.end() ? nullptr : *existing;
-				bool isEnoughMemory = get_is_enough_memory_for_pool(owner, requiredMemory);
+				// ISO 11783-6 C.2.6 a): to update its pool a client asks for the size of the update,
+				// not for the size of the pool in use plus the update.
+				const std::uint64_t totalMemory = requiredMemory + (owner ? owner->get_iop_raw_data_size() : 0U);
+				bool isEnoughMemory = (totalMemory <= UINT32_MAX) && get_is_enough_memory_for_pool(owner, static_cast<std::uint32_t>(totalMemory));
 				LOG_INFO("[VT Server]: An ecu requested %u bytes of memory.", requiredMemory);
 
 				if (!isEnoughMemory)
@@ -885,9 +892,7 @@ namespace isobus
 			case Function::ObjectPoolTransferMessage:
 			{
 				if (managedWorkingSet->get_pool_transfer_out_of_memory()) break;
-				std::uint64_t total = data.size() - 1;
-				for (std::size_t index = 0; index < managedWorkingSet->get_number_iop_files(); ++index)
-					total += managedWorkingSet->get_iop_raw_data(index).size();
+				const std::uint64_t total = managedWorkingSet->get_iop_raw_data_size() + data.size() - 1;
 				if (total > UINT32_MAX || !get_is_enough_memory_for_pool(managedWorkingSet, static_cast<std::uint32_t>(total)))
 				{
 					managedWorkingSet->set_pool_transfer_out_of_memory();
@@ -1178,18 +1183,17 @@ namespace isobus
 			{
 				if (managedWorkingSet->get_pool_transfer_out_of_memory())
 				{
-					// C.2.4: bit 1 in byte 2 reports memory exhausted during transfer.
-					const std::array<std::uint8_t, 8> response{0x12, 0x02, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0xFF};
+					// C.2.5: byte 2 bit 1 reports memory exhausted during the transfer. The pool is deleted
+					// (C.2.6: also the one that was in use before an update), byte 7 bit 3, and the
+					// client may try again with a smaller one (C.2.2 c4).
+					const std::array<std::uint8_t, 8> response{ 0x12, 0x02, 0xFF, 0xFF, 0xFF, 0xFF, get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::PoolDeleted)), 0xFF };
+					delete_object_pool(managedWorkingSet->get_control_function()->get_NAME());
 					CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU), response.data(), response.size(), serverInternalControlFunction, message.get_source_control_function(), get_priority());
-					managedWorkingSet->request_deletion();
-				}
-				else if (managedWorkingSet->get_any_object_pools())
-				{
-					managedWorkingSet->start_parsing_thread();
+					on_object_pool_rejected(managedWorkingSet, ObjectPoolRejection::OutOfMemory);
 				}
 				else
 				{
-					LOG_WARNING("[VT Server]: End of object pool message ignored - no object pools are loaded for the source control function");
+					managedWorkingSet->start_parsing_thread();
 				}
 			}
 			break;
@@ -4297,7 +4301,12 @@ namespace isobus
 				else
 				{
 					///  @todo Get the parent object ID of the faulting object
-					send_end_of_object_pool_response(false, NULL_OBJECT_ID, ws->get_object_pool_faulting_object_id(), 0x04, ws->get_control_function());
+					const auto faultingObjectID = ws->get_object_pool_faulting_object_id();
+					delete_object_pool(ws->get_control_function()->get_NAME());
+					send_end_of_object_pool_response(false, NULL_OBJECT_ID, faultingObjectID,
+					                                 static_cast<std::uint8_t>(get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::AnyOtherError)) | get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::PoolDeleted))),
+					                                 ws->get_control_function());
+					on_object_pool_rejected(ws, ObjectPoolRejection::ParseError);
 				}
 			}
 		}

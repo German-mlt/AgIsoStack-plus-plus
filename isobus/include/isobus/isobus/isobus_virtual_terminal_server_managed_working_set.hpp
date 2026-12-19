@@ -50,15 +50,26 @@ namespace isobus
 		/// @brief Destructor
 		~VirtualTerminalServerManagedWorkingSet() = default;
 
-		/// @brief Starts a thread to parse the received object pool files
+		/// @brief Starts a thread to parse the object pool files received since the last parse.
+		/// @details ISO 11783-6 C.2.6: an update carries only the objects that change. They are parsed
+		/// apart, so the pool in use keeps working, and join_parsing_thread() merges them.
 		void start_parsing_thread();
 		/// Replace the current pool for a Load Version operation. The caller must
 		/// suspend runtime callbacks and reject the request while parsing is running.
 		void replace_object_pool_data(const std::vector<std::uint8_t> &data);
+		/// @brief Deletes the object pool from volatile memory. The Working Set stays connected
+		/// and can send another pool (ISO 11783-6 C.2.2 c4, F.44).
+		void delete_object_pool();
+		/// @brief Returns if the object pool was deleted and the client has not started to send another one
+		bool get_is_object_pool_deleted() const;
+		/// @brief Returns if there is a parsed object pool in the object tree. It stays true while an update is parsed.
+		bool get_is_object_pool_in_use() const;
+		/// @brief Returns the objects that the last joined parse replaced or added to a pool that was in use
+		const std::vector<std::uint16_t> &get_updated_object_ids() const;
 		/// Server admission checks may identify a version-incompatible parsed object.
 		using VirtualTerminalWorkingSetBase::set_object_pool_faulting_object_id;
 
-		/// @brief Joins the parsing thread
+		/// @brief Joins the parsing thread. If it succeeded, merges the received objects into the object pool.
 		void join_parsing_thread();
 
 		/// @brief Returns if any object pools are being managed for this working set master
@@ -162,6 +173,30 @@ namespace isobus
 		void set_pool_transfer_out_of_memory() { poolTransferOutOfMemory = true; }
 
 	private:
+		/// @brief Objects received and parsed apart from the pool in use
+		struct ReceivedObjects : public VirtualTerminalWorkingSetBase
+		{
+			using VirtualTerminalWorkingSetBase::currentIopFile;
+			using VirtualTerminalWorkingSetBase::faultingObjectID;
+			using VirtualTerminalWorkingSetBase::faultingObjectType;
+			using VirtualTerminalWorkingSetBase::objectRecords;
+			using VirtualTerminalWorkingSetBase::specialControlsID;
+			using VirtualTerminalWorkingSetBase::vtObjectTree;
+			using VirtualTerminalWorkingSetBase::workingSetID;
+			std::vector<std::pair<std::uint8_t *, std::uint32_t>> files; ///< Raw data to parse. The bytes do not move if more files arrive
+			std::size_t firstFile = 0; ///< Index in iopFilesRawData of files[0]
+		};
+
+		/// @brief Moves the received objects into the object tree
+		void merge_received_objects();
+
+		/// @brief Leaves in iopFilesRawData a single file with the last record of each object,
+		/// followed by the files that were not parsed yet
+		void compact_raw_data();
+
+		/// @brief Forgets the object pool and everything received for the next one
+		void clear_object_pool();
+
 		/// @brief Sets the object pool processing state to a new value
 		/// @param[in] value The new state of processing the object pool
 		void set_object_pool_processing_state(ObjectPoolProcessingThreadState value);
@@ -170,6 +205,11 @@ namespace isobus
 		void worker_thread_function();
 
 		std::unique_ptr<std::thread> objectPoolProcessingThread = nullptr; ///< A thread to process the object pool with, since that can be fairly time consuming.
+		std::unique_ptr<ReceivedObjects> receivedObjects; ///< What the processing thread is parsing
+		std::vector<std::uint16_t> updatedObjectIDs; ///< Objects changed by the last update of a pool in use
+		std::size_t parsedIopFileCount = 0; ///< Files at the start of iopFilesRawData that are already in the object tree
+		bool objectPoolInUse = false; ///< The object tree holds a parsed pool
+		bool objectPoolDeleted = false; ///< The pool was deleted and the client has not sent anything else
 		std::shared_ptr<ControlFunction> workingSetControlFunction = nullptr; ///< Stores the control function associated with this working set
 		std::vector<NAME> memberNames;
 		std::uint8_t expectedMemberCount = 1;

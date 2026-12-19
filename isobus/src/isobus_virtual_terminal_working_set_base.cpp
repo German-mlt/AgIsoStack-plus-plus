@@ -12,6 +12,7 @@
 #include "isobus/isobus/can_stack_logger.hpp"
 #include "isobus/utility/to_string.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 namespace isobus
@@ -96,6 +97,16 @@ namespace isobus
 	std::size_t VirtualTerminalWorkingSetBase::get_number_iop_files() const
 	{
 		return iopFilesRawData.size();
+	}
+
+	std::uint64_t VirtualTerminalWorkingSetBase::get_iop_raw_data_size() const
+	{
+		std::uint64_t retVal = 0;
+		for (const auto &file : iopFilesRawData)
+		{
+			retVal += file.size();
+		}
+		return retVal;
 	}
 
 	std::vector<std::uint8_t> &VirtualTerminalWorkingSetBase::get_iop_raw_data(std::size_t index)
@@ -257,9 +268,7 @@ namespace isobus
 			{
 				case VirtualTerminalObjectType::WorkingSet:
 				{
-					if ((NULL_OBJECT_ID == workingSetID) ||
-					    ((nullptr != get_object_by_id(workingSetID)) &&
-					     (get_object_by_id(workingSetID)->get_id() == decodedID)))
+					if ((NULL_OBJECT_ID == workingSetID) || (decodedID == workingSetID))
 					{
 						workingSetID = decodedID;
 						auto tempObject = std::make_shared<WorkingSet>();
@@ -2161,10 +2170,9 @@ namespace isobus
 						if ((bytes >= 5) && (length <= iopLength) &&
 						    (static_cast<std::uint32_t>(5U + count * 4U) <= bytes))
 						{
-							bool unique = true;
-							for (const auto &entry : vtObjectTree)
-								if (entry.second && entry.second->get_object_type() == VirtualTerminalObjectType::WorkingSetSpecialControls) unique = false;
-							if (!unique) break;
+							// Only one per pool; the same object may be sent again in an update (C.2.6).
+							if ((NULL_OBJECT_ID != specialControlsID) && (decodedID != specialControlsID)) break;
+							specialControlsID = decodedID;
 							object->set_id(decodedID); object->set_number_of_bytes(bytes);
 							object->set_colour_map(get_little_endian_uint16(iopData, 5));
 							object->set_colour_palette(get_little_endian_uint16(iopData, 7));
@@ -2825,6 +2833,16 @@ namespace isobus
 				// Capture the header before parse_next_object can partially advance it.
 				const auto objectID = remainingLength >= 2 ? get_little_endian_uint16(currentIopPointer, 0) : NULL_OBJECT_ID;
 				const auto objectType = remainingLength >= 3 ? currentIopPointer[2] : 0xFF;
+				const std::size_t objectOffset = static_cast<std::size_t>(currentIopPointer - iopData);
+
+				// ISO 11783-6 C.2.2 b) allows a single packet with one whole object. The bytes of the
+				// frame that the object does not use are padding (FF), not a truncated object.
+				constexpr std::uint32_t SINGLE_PACKET_RECORDS_LENGTH = 7;
+				if ((SINGLE_PACKET_RECORDS_LENGTH == iopLength) && (objectOffset > 0) &&
+				    std::all_of(currentIopPointer, currentIopPointer + remainingLength, [](std::uint8_t value) { return 0xFF == value; }))
+				{
+					break;
+				}
 				if (!parse_next_object(currentIopPointer, remainingLength))
 				{
 					{
@@ -2836,6 +2854,7 @@ namespace isobus
 					retVal = false;
 					break;
 				}
+				objectRecords[objectID] = { currentIopFile, objectOffset, static_cast<std::size_t>(currentIopPointer - iopData) - objectOffset };
 			}
 		}
 		else
@@ -2844,18 +2863,34 @@ namespace isobus
 		}
 		if (retVal)
 		{
-			for (const auto &entry : vtObjectTree)
-			{
-				if (!entry.second || entry.second->get_object_type() != VirtualTerminalObjectType::WorkingSetSpecialControls) continue;
-				auto controls = std::static_pointer_cast<WorkingSetSpecialControls>(entry.second);
-				if (controls->get_is_valid(vtObjectTree))
-				{
-					select_colour_map(controls->get_colour_map());
-					select_colour_palette(controls->get_colour_palette());
-				}
-			}
+			apply_working_set_special_controls();
 		}
 		return retVal;
+	}
+
+	void VirtualTerminalWorkingSetBase::apply_working_set_special_controls()
+	{
+		const auto object = get_object_by_id(specialControlsID);
+		if ((nullptr != object) && (VirtualTerminalObjectType::WorkingSetSpecialControls == object->get_object_type()))
+		{
+			auto controls = std::static_pointer_cast<WorkingSetSpecialControls>(object);
+			if (controls->get_is_valid(vtObjectTree))
+			{
+				select_colour_map(controls->get_colour_map());
+				select_colour_palette(controls->get_colour_palette());
+			}
+		}
+	}
+
+	void VirtualTerminalWorkingSetBase::take_parse_issues(VirtualTerminalWorkingSetBase &received)
+	{
+		auto receivedIssues = received.get_parse_issues();
+		const std::lock_guard<std::mutex> lock(parseIssuesMutex);
+		parseIssues.erase(std::remove_if(parseIssues.begin(), parseIssues.end(), [&received](const ParseIssue &issue) {
+			                  return received.vtObjectTree.end() != received.vtObjectTree.find(issue.objectID);
+		                  }),
+		                  parseIssues.end());
+		parseIssues.insert(parseIssues.end(), receivedIssues.begin(), receivedIssues.end());
 	}
 
 	void VirtualTerminalWorkingSetBase::set_object_pool_faulting_object_id(std::uint16_t value)
