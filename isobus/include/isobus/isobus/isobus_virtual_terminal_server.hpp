@@ -316,6 +316,12 @@ namespace isobus
 
 		//------------ Optional functions you can override --------------------
 
+		/// @brief This function is called to make a Working Set active because the active one asked for it
+		/// with a valid Select Active Working Set command (ISO 11783-6 F.64)
+		/// @param[in] workingSet The Working Set to activate
+		/// @param[in] activeMaskObjectID Its active mask, a Data Mask
+		virtual void set_active_working_set(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t activeMaskObjectID);
+
 		/// @brief Why an object pool was deleted from volatile memory without the client asking for it
 		enum class ObjectPoolRejection
 		{

@@ -318,6 +318,14 @@ namespace isobus
 		return languageCommandInterface;
 	}
 
+	void VirtualTerminalServer::set_active_working_set(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t activeMaskObjectID)
+	{
+		activeWorkingSet = workingSet;
+		activeWorkingSetMasterAddress = workingSet->get_control_function()->get_address();
+		activeWorkingSetDataMaskObjectID = activeMaskObjectID;
+		onChangeActiveMaskEventDispatcher.call(workingSet, activeMaskObjectID, activeMaskObjectID);
+	}
+
 	void VirtualTerminalServer::on_object_pool_rejected(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &, ObjectPoolRejection)
 	{
 	}
@@ -1517,9 +1525,10 @@ namespace isobus
 					    ((VirtualTerminalObjectType::DataMask == newActiveMask->get_object_type()) ||
 					     (VirtualTerminalObjectType::AlarmMask == newActiveMask->get_object_type())))
 					{
+						const auto previousActiveMaskObjectId = std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask();
 						std::static_pointer_cast<WorkingSet>(workingSetObject)->set_active_mask(newActiveMaskObjectId);
 						send_change_active_mask_response(newActiveMaskObjectId, 0, message.get_source_control_function());
-						onChangeActiveMaskEventDispatcher.call(managedWorkingSet, workingSetObjectId, newActiveMaskObjectId);
+						onChangeActiveMaskEventDispatcher.call(managedWorkingSet, previousActiveMaskObjectId, newActiveMaskObjectId);
 						LOG_DEBUG("[VT Server]: Client %u changed active mask to object %u for working set object %u", managedWorkingSet->get_control_function()->get_address(), newActiveMaskObjectId, workingSetObjectId);
 					}
 					else
@@ -2248,6 +2257,9 @@ namespace isobus
 					{
 						if (newPriority <= static_cast<std::uint8_t>(AlarmMaskPriority::Low))
 						{
+							std::static_pointer_cast<AlarmMask>(targetObject)->set_mask_priority(static_cast<AlarmMask::Priority>(newPriority));
+							// F.40: the VT evaluates the priority of all the active masks again.
+							onRepaintEventDispatcher.call(managedWorkingSet);
 							send_change_priority_response(objectID, 0, newPriority, message.get_source_control_function());
 							LOG_DEBUG("[VT Server]: Client %u change priority command: New Priority %u", managedWorkingSet->get_control_function()->get_address(), newPriority);
 							process_macro(targetObject, EventID::OnChangePriority, VirtualTerminalObjectType::AlarmMask, managedWorkingSet);
@@ -2791,10 +2803,7 @@ namespace isobus
 					if (!targetMask || targetMask->get_object_type() != VirtualTerminalObjectType::DataMask) error |= 0x10;
 				}
 				if (!error) {
-					activeWorkingSet = *target;
-					activeWorkingSetMasterAddress = (*target)->get_control_function()->get_address();
-					activeWorkingSetDataMaskObjectID = targetObject->get_active_mask();
-					onChangeActiveMaskEventDispatcher.call(*target, targetObject->get_id(), targetObject->get_active_mask());
+					set_active_working_set(*target, targetObject->get_active_mask());
 				}
 				const auto response = make_select_active_working_set_response(error);
 				CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU), response.data(), response.size(), serverInternalControlFunction, message.get_source_control_function(), get_priority());
