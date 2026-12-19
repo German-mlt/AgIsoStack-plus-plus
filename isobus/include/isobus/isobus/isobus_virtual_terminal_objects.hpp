@@ -2851,10 +2851,60 @@ namespace isobus
 		std::uint8_t endAngle = 0; ///< End angle / 2 in degrees from positive X axis counterclockwise
 	};
 
-	/// @brief Mutable pixel canvas controlled by Graphics Context commands.
+	/// @brief Attributes of a canvas that the Graphics Context command draws on (ISO 11783-6 B.18).
+	/// The pixels belong to the application: it fills them with `backgroundColour` each time `fillCount` changes.
 	class GraphicsContext : public VTObject
 	{
 	public:
+		/// @brief Enumerates this object's attributes which are assigned an attribute ID (Table B.59)
+		enum class AttributeName : std::uint8_t
+		{
+			Type = 0,
+			ViewportWidth = 1,
+			ViewportHeight = 2,
+			ViewportX = 3,
+			ViewportY = 4,
+			CanvasWidth = 5, ///< Read only
+			CanvasHeight = 6, ///< Read only
+			ViewportZoom = 7,
+			CursorX = 8,
+			CursorY = 9,
+			ForegroundColour = 10,
+			BackgroundColour = 11,
+			FontAttributes = 12,
+			LineAttributes = 13,
+			FillAttributes = 14,
+			Format = 15,
+			Options = 16,
+			TransparencyColour = 17,
+
+			NumberOfAttributes = 18
+		};
+
+		/// @brief Bits of the options attribute
+		enum class Options : std::uint8_t
+		{
+			Transparent = 0, ///< Pixels with the transparency colour are not drawn
+			UseAttributeColours = 1 ///< Draws with the colours of the line, font and fill attributes
+		};
+
+		static constexpr std::uint16_t MAXIMUM_SIZE = 32767; ///< Of the viewport and the canvas
+		static constexpr float MAXIMUM_ZOOM = 32.0F; ///< Positive or negative
+
+		/// @brief Checks the value of the zoom attribute
+		/// @param[in] value The zoom
+		/// @returns true if it is in the range of Table B.59
+		static bool get_is_zoom_valid(float value);
+
+		/// @brief Returns if an option is set
+		/// @param[in] option The option
+		/// @returns true if it is set
+		bool get_option(Options option) const;
+
+		/// @brief Returns the highest colour index that the format of the canvas holds
+		/// @returns 1, 15 or 255
+		std::uint8_t get_maximum_colour() const;
+
 		VirtualTerminalObjectType get_object_type() const override;
 		std::uint32_t get_minumum_object_length() const override;
 		bool get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &) const override;
@@ -2872,6 +2922,7 @@ namespace isobus
 		std::uint16_t fillAttributes = NULL_OBJECT_ID;
 		std::uint8_t format = 2;
 		std::uint8_t options = 0, transparencyColour = 0;
+		std::uint32_t fillCount = 0; ///< Writing the background colour attribute erases the canvas
 
 	private:
 		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 34;
@@ -2998,6 +3049,14 @@ namespace isobus
 		/// @param[in] size The length of the data buffer to add to the underlying bitmap
 		void set_raw_data(const std::uint8_t *data, std::uint32_t size);
 
+		/// @brief Replaces the decoded pixels while the pool is in use (Graphics Context sub-commands 19 and 20)
+		/// @param[in] pixels One colour index per pixel, line by line
+		void change_pixels(std::vector<std::uint8_t> pixels);
+
+		/// @brief Returns how many times the pixels were replaced since the object was received
+		/// @returns 0 if the picture is as it was received
+		std::uint32_t get_pixel_revision() const;
+
 		/// @brief Sets one byte of raw data to the underlying bitmap
 		/// @param[in] dataByte One byte of bitmap data
 		void add_raw_data(std::uint8_t dataByte);
@@ -3065,6 +3124,7 @@ namespace isobus
 
 		std::vector<std::uint8_t> rawData; ///< The raw picture data. Not a standard bitmap, but rather indicies into the VT colour table.
 		std::uint32_t numberOfBytesInRawData = 0; ///< Number of bytes of raw data
+		std::uint32_t pixelRevision = 0; ///< Changes each time the pixels are replaced
 		std::uint16_t actualWidth = 0; ///< The actual width of the bitmap
 		std::uint16_t actualHeight = 0; ///< The actual height of the bitmap
 		std::uint8_t formatByte = 0; ///< The format option byte

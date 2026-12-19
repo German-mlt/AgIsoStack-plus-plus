@@ -2344,6 +2344,11 @@ namespace isobus
 						case VirtualTerminalObjectType::GraphicsContext:
 						case VirtualTerminalObjectType::WindowMask:
 						{
+							if (VirtualTerminalObjectType::GraphicsContext == targetObject->get_object_type())
+							{
+								VTObject::AttributeError error;
+								targetObject->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::BackgroundColour), backgroundColour, managedWorkingSet->get_object_tree(), error); // Fills it (Table B.58)
+							}
 							targetObject->set_background_color(backgroundColour);
 							LOG_DEBUG("[VT Server]: Client %u change background colour command: colour = %u", managedWorkingSet->get_control_function()->get_address(), objectID, backgroundColour);
 							send_change_background_colour_response(objectID, 0, backgroundColour, message.get_source_control_function());
@@ -2673,14 +2678,12 @@ namespace isobus
 				         (std::static_pointer_cast<ColourMap>(object)->get_number_of_colour_indexes() < 256U)) error = 0x02; // B.17: fewer entries than the colours of the VT
 				else
 				{
-					std::array<VTColourVector, 256> oldColours;
-					for (std::uint16_t i = 0; i < 256; ++i) oldColours[i] = managedWorkingSet->get_colour(static_cast<std::uint8_t>(i));
 					const bool palette = object && (VirtualTerminalObjectType::ColourPalette == object->get_object_type());
 					const bool selected = palette ? managedWorkingSet->select_colour_palette(objectID) :
 					  (NULL_OBJECT_ID == objectID ? (managedWorkingSet->select_colour_map(objectID) && managedWorkingSet->select_colour_palette(objectID)) :
 					                                managedWorkingSet->select_colour_map(objectID));
 					if (!selected) error = 0x04;
-					else { on_colour_table_changed(managedWorkingSet, oldColours); onRepaintEventDispatcher.call(managedWorkingSet); }
+					else onRepaintEventDispatcher.call(managedWorkingSet);
 				}
 				const std::array<std::uint8_t, 8> response = { static_cast<std::uint8_t>(Function::SelectColourMapCommand),
 				  get_low_byte(objectID), get_high_byte(objectID), error, 0xFF, 0xFF, 0xFF, 0xFF };

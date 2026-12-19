@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <set>
 #include "isobus/isobus/can_stack_logger.hpp"
@@ -6171,24 +6172,224 @@ namespace isobus
 		return MIN_OBJECT_LENGTH;
 	}
 
-	bool GraphicsContext::get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &) const
+	static bool is_null_or_type(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &pool, std::uint32_t id, VirtualTerminalObjectType type)
 	{
-		return (NULL_OBJECT_ID != objectID) && viewportWidth && viewportHeight &&
-		       canvasWidth && canvasHeight && std::isfinite(viewportZoom) &&
-		       (viewportZoom > 0.0F);
+		if (NULL_OBJECT_ID == id)
+		{
+			return true;
+		}
+		const auto found = (id < NULL_OBJECT_ID) ? pool.find(static_cast<std::uint16_t>(id)) : pool.end();
+		return (pool.end() != found) && (nullptr != found->second) && (type == found->second->get_object_type());
 	}
 
-	bool GraphicsContext::set_attribute(std::uint8_t, std::uint32_t,
-	                                    const std::map<std::uint16_t, std::shared_ptr<VTObject>> &,
-	                                    AttributeError &error)
+	bool GraphicsContext::get_is_zoom_valid(float value)
 	{
-		error = AttributeError::InvalidAttributeID;
-		return false;
+		return std::isfinite(value) && (value >= -MAXIMUM_ZOOM) && (value <= MAXIMUM_ZOOM);
 	}
 
-	bool GraphicsContext::get_attribute(std::uint8_t, std::uint32_t &) const
+	bool GraphicsContext::get_option(Options option) const
 	{
-		return false;
+		return 0 != (options & (1U << static_cast<std::uint8_t>(option)));
+	}
+
+	std::uint8_t GraphicsContext::get_maximum_colour() const
+	{
+		return (0 == format) ? 1 : (1 == format) ? 15 : 255;
+	}
+
+	bool GraphicsContext::get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &pool) const
+	{
+		return (NULL_OBJECT_ID != objectID) && (viewportWidth <= MAXIMUM_SIZE) && (viewportHeight <= MAXIMUM_SIZE) &&
+		  (canvasWidth <= MAXIMUM_SIZE) && (canvasHeight <= MAXIMUM_SIZE) && get_is_zoom_valid(viewportZoom) &&
+		  (format <= 2) && (options <= 3) &&
+		  is_null_or_type(pool, fontAttributes, VirtualTerminalObjectType::FontAttributes) &&
+		  is_null_or_type(pool, lineAttributes, VirtualTerminalObjectType::LineAttributes) &&
+		  is_null_or_type(pool, fillAttributes, VirtualTerminalObjectType::FillAttributes);
+	}
+
+	bool GraphicsContext::set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &pool, AttributeError &returnedError)
+	{
+		const auto low16 = static_cast<std::uint16_t>(rawAttributeData);
+		const auto low8 = static_cast<std::uint8_t>(rawAttributeData);
+		bool retVal = true;
+
+		switch (static_cast<AttributeName>(attributeID))
+		{
+			case AttributeName::ViewportWidth:
+			case AttributeName::ViewportHeight:
+			{
+				retVal = (low16 <= MAXIMUM_SIZE);
+				if (retVal)
+				{
+					((static_cast<std::uint8_t>(AttributeName::ViewportWidth) == attributeID) ? viewportWidth : viewportHeight) = low16;
+				}
+			}
+			break;
+
+			case AttributeName::ViewportX:
+				viewportX = static_cast<std::int16_t>(low16);
+				break;
+
+			case AttributeName::ViewportY:
+				viewportY = static_cast<std::int16_t>(low16);
+				break;
+
+			case AttributeName::ViewportZoom:
+			{
+				float zoom = 0.0F;
+				std::memcpy(&zoom, &rawAttributeData, sizeof(zoom));
+				retVal = get_is_zoom_valid(zoom);
+				if (retVal)
+				{
+					viewportZoom = zoom;
+				}
+			}
+			break;
+
+			case AttributeName::CursorX:
+				cursorX = static_cast<std::int16_t>(low16);
+				break;
+
+			case AttributeName::CursorY:
+				cursorY = static_cast<std::int16_t>(low16);
+				break;
+
+			case AttributeName::ForegroundColour:
+				foregroundColour = low8;
+				break;
+
+			case AttributeName::BackgroundColour:
+				backgroundColour = low8;
+				fillCount++;
+				break;
+
+			case AttributeName::FontAttributes:
+			{
+				retVal = is_null_or_type(pool, low16, VirtualTerminalObjectType::FontAttributes);
+				if (retVal)
+				{
+					fontAttributes = low16;
+				}
+			}
+			break;
+
+			case AttributeName::LineAttributes:
+			{
+				retVal = is_null_or_type(pool, low16, VirtualTerminalObjectType::LineAttributes);
+				if (retVal)
+				{
+					lineAttributes = low16;
+				}
+			}
+			break;
+
+			case AttributeName::FillAttributes:
+			{
+				retVal = is_null_or_type(pool, low16, VirtualTerminalObjectType::FillAttributes);
+				if (retVal)
+				{
+					fillAttributes = low16;
+				}
+			}
+			break;
+
+			case AttributeName::Format:
+			{
+				retVal = (low8 <= 2);
+				if (retVal)
+				{
+					format = low8;
+				}
+			}
+			break;
+
+			case AttributeName::Options:
+			{
+				retVal = (low8 <= 3);
+				if (retVal)
+				{
+					options = low8;
+				}
+			}
+			break;
+
+			case AttributeName::TransparencyColour:
+				transparencyColour = low8;
+				break;
+
+			default:
+				returnedError = AttributeError::InvalidAttributeID;
+				return false;
+		}
+		if (!retVal)
+		{
+			returnedError = AttributeError::InvalidValue;
+		}
+		return retVal;
+	}
+
+	bool GraphicsContext::get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const
+	{
+		switch (static_cast<AttributeName>(attributeID))
+		{
+			case AttributeName::Type:
+				returnedAttributeData = static_cast<std::uint32_t>(get_object_type());
+				break;
+			case AttributeName::ViewportWidth:
+				returnedAttributeData = viewportWidth;
+				break;
+			case AttributeName::ViewportHeight:
+				returnedAttributeData = viewportHeight;
+				break;
+			case AttributeName::ViewportX:
+				returnedAttributeData = static_cast<std::uint16_t>(viewportX);
+				break;
+			case AttributeName::ViewportY:
+				returnedAttributeData = static_cast<std::uint16_t>(viewportY);
+				break;
+			case AttributeName::CanvasWidth:
+				returnedAttributeData = canvasWidth;
+				break;
+			case AttributeName::CanvasHeight:
+				returnedAttributeData = canvasHeight;
+				break;
+			case AttributeName::ViewportZoom:
+				std::memcpy(&returnedAttributeData, &viewportZoom, sizeof(viewportZoom));
+				break;
+			case AttributeName::CursorX:
+				returnedAttributeData = static_cast<std::uint16_t>(cursorX);
+				break;
+			case AttributeName::CursorY:
+				returnedAttributeData = static_cast<std::uint16_t>(cursorY);
+				break;
+			case AttributeName::ForegroundColour:
+				returnedAttributeData = foregroundColour;
+				break;
+			case AttributeName::BackgroundColour:
+				returnedAttributeData = backgroundColour;
+				break;
+			case AttributeName::FontAttributes:
+				returnedAttributeData = fontAttributes;
+				break;
+			case AttributeName::LineAttributes:
+				returnedAttributeData = lineAttributes;
+				break;
+			case AttributeName::FillAttributes:
+				returnedAttributeData = fillAttributes;
+				break;
+			case AttributeName::Format:
+				returnedAttributeData = format;
+				break;
+			case AttributeName::Options:
+				returnedAttributeData = options;
+				break;
+			case AttributeName::TransparencyColour:
+				returnedAttributeData = transparencyColour;
+				break;
+			default:
+				return false;
+		}
+		return true;
 	}
 
 	VirtualTerminalObjectType PictureGraphic::get_object_type() const
@@ -6334,6 +6535,17 @@ namespace isobus
 		{
 			rawData[i] = data[i];
 		}
+	}
+
+	void PictureGraphic::change_pixels(std::vector<std::uint8_t> pixels)
+	{
+		rawData = std::move(pixels);
+		pixelRevision++;
+	}
+
+	std::uint32_t PictureGraphic::get_pixel_revision() const
+	{
+		return pixelRevision;
 	}
 
 	void PictureGraphic::add_raw_data(std::uint8_t dataByte)

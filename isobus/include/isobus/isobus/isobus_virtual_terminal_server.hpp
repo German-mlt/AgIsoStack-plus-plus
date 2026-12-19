@@ -460,9 +460,6 @@ namespace isobus
 		VirtualTerminalWorkingSetBase::ParsePolicy get_object_pool_parse_policy() const;
 
 	protected:
-		virtual void on_colour_table_changed(
-		  std::shared_ptr<VirtualTerminalServerManagedWorkingSet>,
-		  const std::array<VTColourVector, 256> &) {}
 		/// @brief Enumerates the bit indices of byte 7 in the End of Object Pool response (ISO 11783-6 C.2.5)
 		enum class ObjectPoolErrorBit : std::uint8_t
 		{
