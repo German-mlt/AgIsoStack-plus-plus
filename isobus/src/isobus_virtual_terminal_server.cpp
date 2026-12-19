@@ -1852,6 +1852,7 @@ namespace isobus
 								case VirtualTerminalObjectType::Key:
 								case VirtualTerminalObjectType::WorkingSet:
 								case VirtualTerminalObjectType::AuxiliaryInputType2:
+								case VirtualTerminalObjectType::AuxiliaryFunctionType2:
 								case VirtualTerminalObjectType::WindowMask:
 								{
 									bool wasFound = false;
@@ -2298,6 +2299,7 @@ namespace isobus
 					switch (targetObject->get_object_type())
 					{
 						case VirtualTerminalObjectType::AuxiliaryInputType2:
+						case VirtualTerminalObjectType::AuxiliaryFunctionType2:
 						case VirtualTerminalObjectType::WorkingSet:
 						case VirtualTerminalObjectType::DataMask:
 						case VirtualTerminalObjectType::AlarmMask:

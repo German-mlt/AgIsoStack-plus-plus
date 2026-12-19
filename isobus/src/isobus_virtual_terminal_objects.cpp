@@ -9045,6 +9045,11 @@ namespace isobus
 
 	bool AuxiliaryControlDesignatorType2::get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool) const
 	{
+		// J.4.7.2: type 2 always shows the designator of its own working set, whatever the object ID says
+		if (2 == pointerType)
+		{
+			return true;
+		}
 		bool retVal = (((NULL_OBJECT_ID == auxiliaryObjectID) || ((nullptr != get_object_by_id(auxiliaryObjectID, objectPool)))) && (pointerType <= 3));
 
 		// J.4.7.1: the NULL object ID is allowed, there is nothing else to check then
