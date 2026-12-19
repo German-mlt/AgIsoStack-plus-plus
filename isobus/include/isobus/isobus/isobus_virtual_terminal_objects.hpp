@@ -455,6 +455,14 @@ namespace isobus
 		/// @param[in] value The object ID of the active mask for this working set
 		void set_active_mask(std::uint16_t value);
 
+		/// @brief Adds one of the languages that the working set supports
+		/// @param[in] value Two letters, as specified by ISO 639-1
+		void add_language_code(const std::string &value);
+
+		/// @brief Returns the languages that the working set supports
+		/// @returns The ISO 639-1 codes of the languages, in the order of the object pool
+		const std::vector<std::string> &get_language_codes() const;
+
 	private:
 		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 10; ///< The fewest bytes of IOP data that can represent this object
 

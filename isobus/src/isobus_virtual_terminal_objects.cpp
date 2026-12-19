@@ -415,6 +415,16 @@ namespace isobus
 		return retVal;
 	}
 
+	void WorkingSet::add_language_code(const std::string &value)
+	{
+		languageCodes.push_back(value);
+	}
+
+	const std::vector<std::string> &WorkingSet::get_language_codes() const
+	{
+		return languageCodes;
+	}
+
 	bool WorkingSet::get_selectable() const
 	{
 		return selectable;

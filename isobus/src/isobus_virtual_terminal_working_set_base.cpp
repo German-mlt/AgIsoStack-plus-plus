@@ -314,6 +314,7 @@ namespace isobus
 											langCode.push_back(static_cast<char>(iopData[1]));
 											iopLength -= 2;
 											iopData += 2;
+											tempObject->add_language_code(langCode);
 											LOG_DEBUG("[WS]: IOP Language parsed: " + langCode);
 										}
 										retVal = true;
@@ -2750,6 +2751,35 @@ namespace isobus
 	std::shared_ptr<VTObject> VirtualTerminalWorkingSetBase::get_working_set_object()
 	{
 		return get_object_by_id(workingSetID);
+	}
+
+	std::vector<std::string> VirtualTerminalWorkingSetBase::get_supported_languages()
+	{
+		std::vector<std::string> retVal;
+		const auto isLetter = [](char character) {
+			return ((character >= 'a') && (character <= 'z')) || ((character >= 'A') && (character <= 'Z'));
+		};
+		const auto controls = get_object_by_id(specialControlsID);
+
+		if ((nullptr != controls) && (VirtualTerminalObjectType::WorkingSetSpecialControls == controls->get_object_type()))
+		{
+			for (const auto &pair : std::static_pointer_cast<WorkingSetSpecialControls>(controls)->get_language_pairs())
+			{
+				std::string code(pair.language.begin(), pair.language.end());
+				if (isLetter(pair.country[0]) && isLetter(pair.country[1]))
+				{
+					code += "-" + std::string(pair.country.begin(), pair.country.end());
+				}
+				retVal.push_back(code);
+			}
+		}
+
+		const auto workingSet = get_working_set_object();
+		if (retVal.empty() && (nullptr != workingSet) && (VirtualTerminalObjectType::WorkingSet == workingSet->get_object_type()))
+		{
+			retVal = std::static_pointer_cast<WorkingSet>(workingSet)->get_language_codes();
+		}
+		return retVal;
 	}
 
 	bool VirtualTerminalWorkingSetBase::get_object_id_exists(std::uint16_t objectID)

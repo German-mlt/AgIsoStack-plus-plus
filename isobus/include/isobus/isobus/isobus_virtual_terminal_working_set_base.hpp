@@ -84,6 +84,12 @@ namespace isobus
 		/// @returns The working set object in the object pool, if one exists, otherwise an empty shared pointer
 		std::shared_ptr<VTObject> get_working_set_object();
 
+		/// @brief Returns the languages that the working set supports (ISO 11783-6 4.6.5)
+		/// @details They come from the Working Set object, or from the Working Set Special Controls
+		/// object, which replaces that list, if the object pool has one with languages.
+		/// @returns ISO 639-1 codes such as "en", with the ISO 3166-1 code of the country if it is known: "en-GB"
+		std::vector<std::string> get_supported_languages();
+
 		/// @brief Appends raw IOP data to the working set's IOP file data
 		/// @param[in] dataToAdd The raw IOP data to add to the working set
 		void add_iop_raw_data(const std::vector<std::uint8_t> &dataToAdd);
