@@ -81,10 +81,12 @@ namespace isobus
 			const int DROP_MONITOR = 1;
 			const int TIMESTAMPING = 0x58;
 			const int TIMESTAMP = 1;
+			const int SEND_BUFFER = 8192; // About 19 frames: what waits here for the bus is sent late, and can't be discarded
 			memset(&interfaceRequestStructure, 0, sizeof(interfaceRequestStructure));
 			strncpy(interfaceRequestStructure.ifr_name, name.c_str(), sizeof(interfaceRequestStructure.ifr_name));
 			setsockopt(fileDescriptor, SOL_CAN_RAW, CAN_RAW_RECV_OWN_MSGS, &RECEIVE_OWN_MESSAGES, sizeof(RECEIVE_OWN_MESSAGES));
 			setsockopt(fileDescriptor, SOL_SOCKET, SO_RXQ_OVFL, &DROP_MONITOR, sizeof(DROP_MONITOR));
+			setsockopt(fileDescriptor, SOL_SOCKET, SO_SNDBUF, &SEND_BUFFER, sizeof(SEND_BUFFER));
 
 			if (setsockopt(fileDescriptor, SOL_SOCKET, SO_TIMESTAMPING, &TIMESTAMPING, sizeof(TIMESTAMPING)) < 0)
 			{

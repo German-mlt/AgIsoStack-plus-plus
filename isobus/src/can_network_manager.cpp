@@ -1104,6 +1104,13 @@ namespace isobus
 			process_can_message_for_address_violations(*message);
 			process_rx_message_for_address_claiming(*message);
 
+			// A message sent to an address that nobody claimed isn't for us, nor global (ISO 11783-3 5.2.6)
+			if ((nullptr == message->get_destination_control_function()) &&
+			    (message->get_identifier().get_destination_address() < NULL_CAN_ADDRESS))
+			{
+				continue;
+			}
+
 			// Update Special Callbacks, like protocols and non-cf specific ones
 			transportProtocols.at(message->get_can_port_index())->process_message(*message);
 			extendedTransportProtocols.at(message->get_can_port_index())->process_message(*message);
