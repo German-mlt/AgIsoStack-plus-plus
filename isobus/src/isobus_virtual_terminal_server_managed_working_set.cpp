@@ -104,6 +104,7 @@ namespace isobus
 		workingSetID = NULL_OBJECT_ID;
 		specialControlsID = NULL_OBJECT_ID;
 		faultingObjectID = NULL_OBJECT_ID;
+		faultingObjectParentID = NULL_OBJECT_ID;
 		selectedColourMap = NULL_OBJECT_ID;
 		selectedColourPalette = NULL_OBJECT_ID;
 		workingSetColourTable = VTColourTable();
@@ -115,6 +116,27 @@ namespace isobus
 		set_object_pool_processing_state(ObjectPoolProcessingThreadState::None);
 	}
 
+	static std::uint16_t find_parent(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objects, std::uint16_t objectID)
+	{
+		for (const auto &object : objects)
+		{
+			for (std::uint16_t i = 0; (nullptr != object.second) && (NULL_OBJECT_ID != objectID) && (i < object.second->get_number_children()); i++)
+			{
+				if (objectID == object.second->get_child_id(i))
+				{
+					return object.first;
+				}
+			}
+		}
+		return NULL_OBJECT_ID;
+	}
+
+	std::uint16_t VirtualTerminalServerManagedWorkingSet::get_object_pool_faulting_object_parent_id()
+	{
+		// The pool in use also counts: an update brings only the objects that change
+		return (NULL_OBJECT_ID != faultingObjectParentID) ? faultingObjectParentID : find_parent(vtObjectTree, get_object_pool_faulting_object_id());
+	}
+
 	void VirtualTerminalServerManagedWorkingSet::join_parsing_thread()
 	{
 		if ((nullptr != objectPoolProcessingThread) && (objectPoolProcessingThread->joinable()))
@@ -122,6 +144,7 @@ namespace isobus
 			objectPoolProcessingThread->join();
 			objectPoolProcessingThread = nullptr;
 			updatedObjectIDs.clear();
+			faultingObjectParentID = NULL_OBJECT_ID;
 			if (ObjectPoolProcessingThreadState::Success == get_object_pool_processing_state())
 			{
 				merge_received_objects();
@@ -129,6 +152,7 @@ namespace isobus
 			else
 			{
 				take_parse_issues(*receivedObjects);
+				faultingObjectParentID = find_parent(receivedObjects->vtObjectTree, get_object_pool_faulting_object_id());
 			}
 			receivedObjects = nullptr;
 			set_object_pool_processing_state(ObjectPoolProcessingThreadState::Joined);

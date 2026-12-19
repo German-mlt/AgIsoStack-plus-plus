@@ -4375,10 +4375,10 @@ namespace isobus
 				}
 				else
 				{
-					///  @todo Get the parent object ID of the faulting object
 					const auto faultingObjectID = ws->get_object_pool_faulting_object_id();
+					const auto parentObjectID = ws->get_object_pool_faulting_object_parent_id();
 					delete_object_pool(ws->get_control_function()->get_NAME());
-					send_end_of_object_pool_response(false, NULL_OBJECT_ID, faultingObjectID,
+					send_end_of_object_pool_response(false, parentObjectID, faultingObjectID,
 					                                 static_cast<std::uint8_t>(get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::AnyOtherError)) | get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::PoolDeleted))),
 					                                 ws->get_control_function());
 					on_object_pool_rejected(ws, ObjectPoolRejection::ParseError);

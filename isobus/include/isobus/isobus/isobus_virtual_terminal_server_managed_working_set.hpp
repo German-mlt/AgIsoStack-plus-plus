@@ -73,6 +73,9 @@ namespace isobus
 		const std::vector<std::uint16_t> &get_updated_object_ids() const;
 		/// Server admission checks may identify a version-incompatible parsed object.
 		using VirtualTerminalWorkingSetBase::set_object_pool_faulting_object_id;
+		/// @brief Returns the parent of the faulting object, for the End of Object Pool response (C.2.5).
+		/// @returns The first object read so far that has it as a child, or NULL_OBJECT_ID if there is none
+		std::uint16_t get_object_pool_faulting_object_parent_id();
 
 		/// @brief Joins the parsing thread. If it succeeded, merges the received objects into the object pool.
 		void join_parsing_thread();
@@ -216,6 +219,7 @@ namespace isobus
 		void worker_thread_function();
 
 		std::unique_ptr<std::thread> objectPoolProcessingThread = nullptr; ///< A thread to process the object pool with, since that can be fairly time consuming.
+		std::uint16_t faultingObjectParentID = NULL_OBJECT_ID; ///< Parent found among the received objects, kept after they are discarded
 		std::unique_ptr<ReceivedObjects> receivedObjects; ///< What the processing thread is parsing
 		std::vector<std::uint16_t> updatedObjectIDs; ///< Objects changed by the last update of a pool in use
 		std::size_t parsedIopFileCount = 0; ///< Files at the start of iopFilesRawData that are already in the object tree
