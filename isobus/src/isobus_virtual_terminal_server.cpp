@@ -4007,6 +4007,8 @@ namespace isobus
 			}
 		}
 		auto buffer = make_auxiliary_capabilities_response(requestType, units);
+		// 4.6.26: the answer without units is shorter than a frame
+		buffer.resize(std::max<std::size_t>(buffer.size(), CAN_DATA_LENGTH), 0xFF);
 		return CANNetworkManager::CANNetwork.send_can_message(
 		  static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		  buffer.data(), buffer.size(), serverInternalControlFunction, destination, get_priority());
