@@ -712,7 +712,7 @@ namespace isobus
 
 				case AlarmMask::AttributeName::SoftKeyMask:
 				{
-					returnedError = AttributeError::AnyOtherError;
+					returnedError = AttributeError::InvalidValue;
 					retVal = change_soft_key_mask(static_cast<std::uint16_t>(rawAttributeData), objectPool);
 				}
 				break;
@@ -726,7 +726,7 @@ namespace isobus
 					}
 					else
 					{
-						returnedError = AttributeError::AnyOtherError;
+						returnedError = AttributeError::InvalidValue;
 					}
 				}
 				break;
@@ -740,7 +740,7 @@ namespace isobus
 					}
 					else
 					{
-						returnedError = AttributeError::AnyOtherError;
+						returnedError = AttributeError::InvalidValue;
 					}
 				}
 				break;
@@ -1779,7 +1779,7 @@ namespace isobus
 
 				case AttributeName::ForegroundColour:
 				{
-					returnedError = AttributeError::AnyOtherError;
+					returnedError = AttributeError::InvalidValue;
 
 					if (NULL_OBJECT_ID == rawAttributeData)
 					{
@@ -1804,7 +1804,7 @@ namespace isobus
 
 				case AttributeName::VariableReference:
 				{
-					returnedError = AttributeError::AnyOtherError;
+					returnedError = AttributeError::InvalidValue;
 
 					if (NULL_OBJECT_ID == rawAttributeData)
 					{
@@ -2757,6 +2757,34 @@ namespace isobus
 		return MIN_OBJECT_LENGTH;
 	}
 
+	bool InputList::get_is_item_type_allowed(VirtualTerminalObjectType type)
+	{
+		switch (type)
+		{
+			case VirtualTerminalObjectType::WorkingSet:
+			case VirtualTerminalObjectType::Container:
+			case VirtualTerminalObjectType::OutputString:
+			case VirtualTerminalObjectType::OutputNumber:
+			case VirtualTerminalObjectType::OutputList:
+			case VirtualTerminalObjectType::OutputLine:
+			case VirtualTerminalObjectType::OutputRectangle:
+			case VirtualTerminalObjectType::OutputEllipse:
+			case VirtualTerminalObjectType::OutputPolygon:
+			case VirtualTerminalObjectType::OutputMeter:
+			case VirtualTerminalObjectType::OutputLinearBarGraph:
+			case VirtualTerminalObjectType::OutputArchedBarGraph:
+			case VirtualTerminalObjectType::GraphicsContext:
+			case VirtualTerminalObjectType::PictureGraphic:
+			case VirtualTerminalObjectType::ScaledGraphic:
+			case VirtualTerminalObjectType::ObjectPointer:
+			case VirtualTerminalObjectType::ExternalObjectPointer:
+				return true;
+
+			default:
+				return false;
+		}
+	}
+
 	bool InputList::get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool) const
 	{
 		bool anyWrongChildType = false;
@@ -2766,35 +2794,9 @@ namespace isobus
 			auto childObject = get_object_by_id(child.id, objectPool);
 			if (nullptr != childObject)
 			{
-				switch (childObject->get_object_type())
+				if (!get_is_item_type_allowed(childObject->get_object_type()))
 				{
-					case VirtualTerminalObjectType::WorkingSet:
-					case VirtualTerminalObjectType::Container:
-					case VirtualTerminalObjectType::OutputString:
-					case VirtualTerminalObjectType::OutputNumber:
-					case VirtualTerminalObjectType::OutputList:
-					case VirtualTerminalObjectType::OutputLine:
-					case VirtualTerminalObjectType::OutputRectangle:
-					case VirtualTerminalObjectType::OutputEllipse:
-					case VirtualTerminalObjectType::OutputPolygon:
-					case VirtualTerminalObjectType::OutputMeter:
-					case VirtualTerminalObjectType::OutputLinearBarGraph:
-					case VirtualTerminalObjectType::OutputArchedBarGraph:
-					case VirtualTerminalObjectType::GraphicsContext:
-					case VirtualTerminalObjectType::PictureGraphic:
-					case VirtualTerminalObjectType::ScaledGraphic:
-					case VirtualTerminalObjectType::ObjectPointer:
-					case VirtualTerminalObjectType::ExternalObjectPointer:
-					{
-						// Valid Child Object
-					}
-					break;
-
-					default:
-					{
-						anyWrongChildType = true;
-					}
-					break;
+					anyWrongChildType = true;
 				}
 			}
 		}
@@ -2961,53 +2963,15 @@ namespace isobus
 
 	bool InputList::change_list_item(std::uint8_t index, std::uint16_t newListItem, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool)
 	{
-		bool retVal = false;
+		const auto newObject = get_object_by_id(newListItem, objectPool);
 
-		if ((index < children.size()) &&
-		    ((NULL_OBJECT_ID == newListItem) ||
-		     (nullptr != get_object_by_id(newListItem, objectPool))))
+		if ((index >= children.size()) ||
+		    ((NULL_OBJECT_ID != newListItem) && ((nullptr == newObject) || !get_is_item_type_allowed(newObject->get_object_type()))))
 		{
-			if (nullptr != get_object_by_id(newListItem, objectPool))
-			{
-				switch (get_object_by_id(newListItem, objectPool)->get_object_type())
-				{
-					case VirtualTerminalObjectType::WorkingSet:
-					case VirtualTerminalObjectType::Container:
-					case VirtualTerminalObjectType::OutputString:
-					case VirtualTerminalObjectType::OutputNumber:
-					case VirtualTerminalObjectType::OutputList:
-					case VirtualTerminalObjectType::OutputLine:
-					case VirtualTerminalObjectType::OutputRectangle:
-					case VirtualTerminalObjectType::OutputEllipse:
-					case VirtualTerminalObjectType::OutputPolygon:
-					case VirtualTerminalObjectType::OutputMeter:
-					case VirtualTerminalObjectType::OutputLinearBarGraph:
-					case VirtualTerminalObjectType::OutputArchedBarGraph:
-					case VirtualTerminalObjectType::GraphicsContext:
-					case VirtualTerminalObjectType::PictureGraphic:
-					case VirtualTerminalObjectType::ScaledGraphic:
-					case VirtualTerminalObjectType::ObjectPointer:
-					case VirtualTerminalObjectType::ExternalObjectPointer:
-					{
-						children.at(index).id = newListItem;
-						retVal = true;
-					}
-					break;
-
-					default:
-					{
-						// Invalid child object type
-					}
-					break;
-				}
-			}
-			else
-			{
-				children.at(index).id = newListItem;
-				retVal = true;
-			}
+			return false;
 		}
-		return retVal;
+		children.at(index).id = newListItem;
+		return true;
 	}
 
 	VirtualTerminalObjectType OutputString::get_object_type() const
@@ -3625,6 +3589,42 @@ namespace isobus
 		return MIN_OBJECT_LENGTH;
 	}
 
+	bool OutputList::get_is_item_type_allowed(VirtualTerminalObjectType type)
+	{
+		switch (type)
+		{
+			case VirtualTerminalObjectType::OutputString:
+			case VirtualTerminalObjectType::Macro:
+			case VirtualTerminalObjectType::WorkingSet:
+			case VirtualTerminalObjectType::Container:
+			case VirtualTerminalObjectType::Button:
+			case VirtualTerminalObjectType::KeyGroup:
+			case VirtualTerminalObjectType::InputBoolean:
+			case VirtualTerminalObjectType::InputString:
+			case VirtualTerminalObjectType::InputNumber:
+			case VirtualTerminalObjectType::InputList:
+			case VirtualTerminalObjectType::OutputLine:
+			case VirtualTerminalObjectType::OutputRectangle:
+			case VirtualTerminalObjectType::OutputEllipse:
+			case VirtualTerminalObjectType::OutputPolygon:
+			case VirtualTerminalObjectType::OutputMeter:
+			case VirtualTerminalObjectType::OutputLinearBarGraph:
+			case VirtualTerminalObjectType::OutputArchedBarGraph:
+			case VirtualTerminalObjectType::Animation:
+			case VirtualTerminalObjectType::PictureGraphic:
+			case VirtualTerminalObjectType::ScaledGraphic:
+			case VirtualTerminalObjectType::ObjectPointer:
+			case VirtualTerminalObjectType::ExternalObjectPointer:
+			case VirtualTerminalObjectType::AuxiliaryFunctionType2:
+			case VirtualTerminalObjectType::AuxiliaryInputType2:
+			case VirtualTerminalObjectType::AuxiliaryControlDesignatorType2:
+				return true;
+
+			default:
+				return false;
+		}
+	}
+
 	bool OutputList::get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool) const
 	{
 		bool anyWrongChildType = false;
@@ -3652,43 +3652,9 @@ namespace isobus
 			auto childObject = get_object_by_id(child.id, objectPool);
 			if (nullptr != childObject)
 			{
-				switch (childObject->get_object_type())
+				if (!get_is_item_type_allowed(childObject->get_object_type()))
 				{
-					case VirtualTerminalObjectType::OutputString:
-					case VirtualTerminalObjectType::Macro:
-					case VirtualTerminalObjectType::WorkingSet:
-					case VirtualTerminalObjectType::Container:
-					case VirtualTerminalObjectType::Button:
-					case VirtualTerminalObjectType::KeyGroup:
-					case VirtualTerminalObjectType::InputBoolean:
-					case VirtualTerminalObjectType::InputString:
-					case VirtualTerminalObjectType::InputNumber:
-					case VirtualTerminalObjectType::InputList:
-					case VirtualTerminalObjectType::OutputLine:
-					case VirtualTerminalObjectType::OutputRectangle:
-					case VirtualTerminalObjectType::OutputEllipse:
-					case VirtualTerminalObjectType::OutputPolygon:
-					case VirtualTerminalObjectType::OutputMeter:
-					case VirtualTerminalObjectType::OutputLinearBarGraph:
-					case VirtualTerminalObjectType::OutputArchedBarGraph:
-					case VirtualTerminalObjectType::Animation:
-					case VirtualTerminalObjectType::PictureGraphic:
-					case VirtualTerminalObjectType::ScaledGraphic:
-					case VirtualTerminalObjectType::ObjectPointer:
-					case VirtualTerminalObjectType::ExternalObjectPointer:
-					case VirtualTerminalObjectType::AuxiliaryFunctionType2:
-					case VirtualTerminalObjectType::AuxiliaryInputType2:
-					case VirtualTerminalObjectType::AuxiliaryControlDesignatorType2:
-					{
-						// Valid Child Object
-					}
-					break;
-
-					default:
-					{
-						anyWrongChildType = true;
-					}
-					break;
+					anyWrongChildType = true;
 				}
 			}
 		}
@@ -3839,17 +3805,15 @@ namespace isobus
 
 	bool OutputList::change_list_item(std::uint8_t index, std::uint16_t newListItem, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool)
 	{
-		bool retVal = false;
+		const auto newObject = get_object_by_id(newListItem, objectPool);
 
-		if ((index < children.size()) &&
-		    ((NULL_OBJECT_ID == newListItem) ||
-		     ((nullptr != get_object_by_id(newListItem, objectPool)) &&
-		      (VirtualTerminalObjectType::NumberVariable == get_object_by_id(newListItem, objectPool)->get_object_type()))))
+		if ((index >= children.size()) ||
+		    ((NULL_OBJECT_ID != newListItem) && ((nullptr == newObject) || !get_is_item_type_allowed(newObject->get_object_type()))))
 		{
-			children.at(index).id = newListItem;
-			retVal = true;
+			return false;
 		}
-		return retVal;
+		children.at(index).id = newListItem;
+		return true;
 	}
 
 	VirtualTerminalObjectType OutputLine::get_object_type() const
@@ -3942,7 +3906,7 @@ namespace isobus
 					}
 					else
 					{
-						returnedError = AttributeError::AnyOtherError;
+						returnedError = AttributeError::InvalidValue;
 					}
 				}
 				break;
@@ -4385,7 +4349,7 @@ namespace isobus
 					}
 					else
 					{
-						returnedError = AttributeError::AnyOtherError;
+						returnedError = AttributeError::InvalidValue;
 					}
 				}
 				break;
@@ -4691,7 +4655,7 @@ namespace isobus
 					}
 					else
 					{
-						returnedError = AttributeError::AnyOtherError;
+						returnedError = AttributeError::InvalidValue;
 					}
 				}
 				break;
@@ -6618,7 +6582,7 @@ namespace isobus
 					}
 					else
 					{
-						returnedError = AttributeError::AnyOtherError;
+						returnedError = AttributeError::InvalidValue;
 					}
 				}
 				break;
@@ -6632,7 +6596,7 @@ namespace isobus
 					}
 					else
 					{
-						returnedError = AttributeError::AnyOtherError;
+						returnedError = AttributeError::InvalidValue;
 					}
 				}
 				break;
@@ -7096,7 +7060,7 @@ namespace isobus
 					}
 					else
 					{
-						returnedError = AttributeError::AnyOtherError;
+						returnedError = AttributeError::InvalidValue;
 					}
 				}
 				break;
@@ -7496,14 +7460,7 @@ namespace isobus
 
 				case AttributeName::Value:
 				{
-					if (get_number_children() > 0)
-					{
-						returnedAttributeData = get_child_id(0);
-					}
-					else
-					{
-						returnedAttributeData = NULL_OBJECT_ID;
-					}
+					returnedAttributeData = get_value();
 					retVal = true;
 				}
 				break;
@@ -7674,7 +7631,7 @@ namespace isobus
 		externalObjectID = id;
 	}
 
-	const std::array<std::uint8_t, 28> Macro::ALLOWED_COMMANDS_LOOKUP_TABLE = {
+	const std::array<std::uint8_t, 29> Macro::ALLOWED_COMMANDS_LOOKUP_TABLE = {
 		static_cast<std::uint8_t>(Command::HideShowObject),
 		static_cast<std::uint8_t>(Command::EnableDisableObject),
 		static_cast<std::uint8_t>(Command::SelectInputObject),
@@ -7702,7 +7659,8 @@ namespace isobus
 		static_cast<std::uint8_t>(Command::ChangePolygonScale),
 		static_cast<std::uint8_t>(Command::GraphicsContextCommand),
 		static_cast<std::uint8_t>(Command::SelectColourMap),
-		static_cast<std::uint8_t>(Command::ExecuteExtendedMacro)
+		static_cast<std::uint8_t>(Command::ExecuteExtendedMacro),
+		static_cast<std::uint8_t>(Command::SelectActiveWorkingSet)
 	};
 
 	VirtualTerminalObjectType Macro::get_object_type() const
@@ -7768,12 +7726,12 @@ namespace isobus
 		return retVal;
 	}
 
-	std::uint8_t Macro::get_number_of_commands() const
+	std::uint16_t Macro::get_number_of_commands() const
 	{
-		return static_cast<std::uint8_t>(commandPackets.size());
+		return static_cast<std::uint16_t>(commandPackets.size());
 	}
 
-	bool Macro::get_command_packet(std::uint8_t index, std::vector<std::uint8_t> &command)
+	bool Macro::get_command_packet(std::uint16_t index, std::vector<std::uint8_t> &command)
 	{
 		bool retVal = false;
 
@@ -7785,7 +7743,7 @@ namespace isobus
 		return retVal;
 	}
 
-	bool Macro::remove_command_packet(std::uint8_t index)
+	bool Macro::remove_command_packet(std::uint16_t index)
 	{
 		bool retVal = false;
 
@@ -7796,6 +7754,59 @@ namespace isobus
 			retVal = true;
 		}
 		return retVal;
+	}
+
+	std::uint32_t Macro::get_command_length(const std::uint8_t *command, std::uint32_t length)
+	{
+		constexpr std::uint32_t PADDED_LENGTH = 8;
+		std::uint32_t retVal = PADDED_LENGTH;
+
+		if ((nullptr == command) || (length < PADDED_LENGTH))
+		{
+			return 0;
+		}
+
+		switch (static_cast<Command>(command[0]))
+		{
+			case Command::ChangeChildPosition:
+			case Command::SelectActiveWorkingSet:
+			{
+				retVal = 9;
+			}
+			break;
+
+			case Command::ChangeStringValue:
+			{
+				retVal = 5U + (static_cast<std::uint32_t>(command[3]) | (static_cast<std::uint32_t>(command[4]) << 8U));
+			}
+			break;
+
+			case Command::GraphicsContextCommand:
+			{
+				constexpr std::uint8_t DRAW_POLYGON = 12;
+				constexpr std::uint8_t DRAW_TEXT = 13;
+				constexpr std::uint8_t PAN_AND_ZOOM_VIEWPORT = 16;
+
+				// Table F.1
+				if (DRAW_POLYGON == command[3])
+				{
+					retVal = 5U + (4U * command[4]);
+				}
+				else if (DRAW_TEXT == command[3])
+				{
+					retVal = 6U + command[5];
+				}
+				else if (PAN_AND_ZOOM_VIEWPORT == command[3])
+				{
+					retVal = 12;
+				}
+			}
+			break;
+
+			default:
+				break;
+		}
+		return (retVal < PADDED_LENGTH) ? PADDED_LENGTH : retVal;
 	}
 
 	bool Macro::get_are_command_packets_valid() const

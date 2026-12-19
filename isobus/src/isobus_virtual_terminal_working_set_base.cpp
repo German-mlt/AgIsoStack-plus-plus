@@ -2327,76 +2327,19 @@ namespace isobus
 
 							while (numberBytesProcessed < numberBytesToFollow)
 							{
-								auto commandLength = 8;
 								const std::uint32_t bytesLeft = numberBytesToFollow - numberBytesProcessed;
-								std::uint32_t bytesNeeded = 8;
+								const std::uint32_t commandLength = Macro::get_command_length(iopData, bytesLeft);
 
-								if (static_cast<std::uint8_t>(Macro::Command::ChangeChildPosition) == iopData[0])
-								{
-									bytesNeeded = 9;
-								}
-								else if (static_cast<std::uint8_t>(Macro::Command::ChangeStringValue) == iopData[0])
-								{
-									bytesNeeded = (bytesLeft >= 5) ? (5U + get_little_endian_uint16(iopData, 3)) : 5U;
-								}
-
-								if (bytesNeeded > bytesLeft)
+								if ((0 == commandLength) || (commandLength > bytesLeft))
 								{
 									LOG_ERROR("[WS]: Macro object %u has an incomplete command", decodedID);
 									retVal = false;
 									break;
 								}
-								switch (static_cast<Macro::Command>(iopData[0]))
-								{
-									case Macro::Command::ChangeChildPosition:
-										// special case: 9 bytes
-										retVal = tempObject->add_command_packet({
-										  iopData[0],
-										  iopData[1],
-										  iopData[2],
-										  iopData[3],
-										  iopData[4],
-										  iopData[5],
-										  iopData[6],
-										  iopData[7],
-										  iopData[8],
-										});
-										commandLength = 9;
-										break;
-									case Macro::Command::GraphicsContextCommand:
-										// FIXME
-										break;
-									case Macro::Command::ChangeStringValue:
-									{
-										// Change string value has variable length
-										std::vector<std::uint8_t> command;
-										auto stringLength = get_little_endian_uint16(iopData, 3);
-										for (int i = 0; i < (stringLength + 5); i++)
-										{
-											command.push_back(iopData[i]);
-										}
-										retVal = tempObject->add_command_packet(command);
-										commandLength = 5 + stringLength;
-										break;
-									}
-									default:
-										// all other macro commands are 8 byte long
-										retVal = tempObject->add_command_packet({
-										  iopData[0],
-										  iopData[1],
-										  iopData[2],
-										  iopData[3],
-										  iopData[4],
-										  iopData[5],
-										  iopData[6],
-										  iopData[7],
-										});
-										commandLength = 8;
-										break;
-								}
+								retVal = tempObject->add_command_packet(std::vector<std::uint8_t>(iopData, iopData + commandLength));
 								iopLength -= commandLength;
 								iopData += commandLength;
-								numberBytesProcessed += commandLength;
+								numberBytesProcessed = static_cast<std::uint16_t>(numberBytesProcessed + commandLength);
 
 								if (!retVal)
 								{

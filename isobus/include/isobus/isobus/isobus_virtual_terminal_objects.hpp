@@ -1651,6 +1651,11 @@ namespace isobus
 		/// @returns True if the operation was successful, otherwise false (perhaps the index is out of bounds?)
 		bool change_list_item(std::uint8_t index, std::uint16_t newListItem, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool);
 
+		/// @brief Returns if an object of a type can be an item of this list (ISO 11783-6 Table A.1)
+		/// @param[in] type The type of the object
+		/// @returns True if the object can be an item of the list, otherwise false
+		static bool get_is_item_type_allowed(VirtualTerminalObjectType type);
+
 	private:
 		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 13; ///< The fewest bytes of IOP data that can represent this object
 
@@ -1854,6 +1859,11 @@ namespace isobus
 		/// @param[in] objectPool The object pool to use to look up the object ID
 		/// @returns True if the operation was successful, otherwise false (perhaps the index is out of bounds?)
 		bool change_list_item(std::uint8_t index, std::uint16_t newListItem, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool);
+
+		/// @brief Returns if an object of a type can be an item of this list (ISO 11783-6 Table A.1)
+		/// @param[in] type The type of the object
+		/// @returns True if the object can be an item of the list, otherwise false
+		static bool get_is_item_type_allowed(VirtualTerminalObjectType type);
 
 	private:
 		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 12; ///< The fewest bytes of IOP data that can represent this object
@@ -3962,7 +3972,8 @@ namespace isobus
 			ChangePolygonScale = 0xB7,
 			GraphicsContextCommand = 0xB8,
 			SelectColourMap = 0xBA,
-			ExecuteExtendedMacro = 0xBC
+			ExecuteExtendedMacro = 0xBC,
+			SelectActiveWorkingSet = 0x90
 		};
 
 		/// @brief Constructor for a macro object
@@ -4008,21 +4019,28 @@ namespace isobus
 		/// @returns true if the command was added to the macro, otherwise false (maybe the max number of commands has been hit)
 		bool add_command_packet(const std::vector<std::uint8_t> &command);
 
-		/// @brief Returns the number of stored command packets inside this macro (max 255)
+		/// @brief Returns the number of stored command packets inside this macro
 		/// @returns The number of stored command packets inside this macro
-		std::uint8_t get_number_of_commands() const;
+		std::uint16_t get_number_of_commands() const;
 
 		/// @brief Returns a command packet by index
 		/// @param[in] index The index of the packet to retrieve
 		/// @param[out] command The returned command packet if the return value is true, otherwise the returned
 		/// command packet content is undefined.
 		/// @returns true if a valid command packet was returned, otherwise false (index out of range)
-		bool get_command_packet(std::uint8_t index, std::vector<std::uint8_t> &command);
+		bool get_command_packet(std::uint16_t index, std::vector<std::uint8_t> &command);
 
 		/// @brief Deletes a command packet from the macro by index
 		/// @param[in] index The index of the packet to delete
 		/// @returns true if the specified command packet was removed, otherwise false (index out of range)
-		bool remove_command_packet(std::uint8_t index);
+		bool remove_command_packet(std::uint16_t index);
+
+		/// @brief Returns how many bytes the first command of a list takes in a macro object.
+		/// A command of less than 8 bytes is padded to 8 (ISO 11783-6 Table B.56)
+		/// @param[in] command The first byte of the command
+		/// @param[in] length The bytes left in the list
+		/// @returns The length of the command, or 0 if there are not enough bytes to know it
+		static std::uint32_t get_command_length(const std::uint8_t *command, std::uint32_t length);
 
 		/// @brief Returns if the command packets in this macro are valid
 		/// @returns true if the command packets in this macro are valid, otherwise false
@@ -4030,7 +4048,7 @@ namespace isobus
 
 	private:
 		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 5; ///< The fewest bytes of IOP data that can represent this object
-		static const std::array<std::uint8_t, 28> ALLOWED_COMMANDS_LOOKUP_TABLE; ///< The list of all allowed commands in a table for easy lookup when validating macro content
+		static const std::array<std::uint8_t, 29> ALLOWED_COMMANDS_LOOKUP_TABLE; ///< The list of all allowed commands in a table for easy lookup when validating macro content
 		std::vector<std::vector<std::uint8_t>> commandPackets; ///< Macro command list
 	};
 
