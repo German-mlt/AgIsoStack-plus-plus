@@ -13,11 +13,13 @@
 #include "isobus/isobus/can_constants.hpp"
 #include "isobus/isobus/can_internal_control_function.hpp"
 #include "isobus/isobus/isobus_language_command_interface.hpp"
+#include "isobus/isobus/isobus_virtual_terminal_auxiliary.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_base.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_server_managed_working_set.hpp"
 #include "isobus/utility/event_dispatcher.hpp"
 
 #include <array>
+#include <set>
 
 namespace isobus
 {
@@ -111,7 +113,41 @@ namespace isobus
 		static std::array<std::uint8_t, CAN_DATA_LENGTH> make_auxiliary_input_enable_command(
 		  std::uint16_t inputObjectID, bool enable);
 		static std::array<std::uint8_t, 14> make_auxiliary_assignment_command(
-		  const PreferredAuxiliaryAssignment &assignment, bool remove);
+		  const PreferredAuxiliaryAssignment &assignment, bool remove, bool storeAsPreferred = false);
+
+		/// @brief Tells if this VT makes auxiliary assignments (ISO 11783-6 J.3.1)
+		/// @returns true if it is the VT with function instance 0
+		bool get_is_auxiliary_assignment_allowed() const;
+
+		/// @brief Tells if an input unit can be used: its pool is in use and its maintenance message says that it is ready
+		/// @param[in] workingSetName The NAME of the working set master of the unit
+		/// @returns true if its inputs can be assigned
+		bool get_is_auxiliary_input_unit_ready(std::uint64_t workingSetName) const;
+
+		/// @brief Returns the auxiliary functions of the pools in use
+		/// @returns The functions and their assignment
+		std::vector<AuxiliaryFunctionState> get_auxiliary_functions() const;
+
+		/// @brief Returns the auxiliary inputs of the pools in use
+		/// @returns The inputs, also those of the units that are not ready
+		std::vector<AuxiliaryObjectReference> get_auxiliary_inputs() const;
+
+		/// @brief Returns the objects that have an assignment with the given one, confirmed by the function
+		/// @param[in] object An auxiliary function or an auxiliary input
+		/// @returns The input of a function, or all the functions of an input
+		std::vector<AuxiliaryObjectReference> get_auxiliary_assignments_of(const AuxiliaryObjectReference &object) const;
+
+		/// @brief Tells if the operator can assign an input to a function (ISO 11783-6 J.6)
+		/// @param[in] function The auxiliary function
+		/// @param[in] input The auxiliary input
+		/// @returns AuxiliaryProblem::None, or why not
+		AuxiliaryProblem get_auxiliary_assignment_problem(const AuxiliaryObjectReference &function, const AuxiliaryObjectReference &input) const;
+
+		/// @brief The operator assigns an input to a function. The working set of the function stores it as preferred.
+		/// @param[in] function The auxiliary function
+		/// @param[in] input The auxiliary input, or a null reference to leave the function without input
+		/// @returns AuxiliaryProblem::None if it was accepted, or why not
+		AuxiliaryProblem assign_auxiliary_input(const AuxiliaryObjectReference &function, const AuxiliaryObjectReference &input);
 
 		/// @brief The Button Activation message allows the VT to transmit operator selection of a Button object to the Working
 		/// Set Master
@@ -1010,8 +1046,22 @@ namespace isobus
 		                                         std::shared_ptr<ControlFunction> destination) const;
 		bool send_auxiliary_assignment_command(const PreferredAuxiliaryAssignment &assignment,
 		                                       std::shared_ptr<ControlFunction> destination,
-		                                       bool remove) const;
+		                                       bool remove, bool storeAsPreferred) const;
+
+		/// @brief Sends what is due of the auxiliary assignments and watches the input units. Call it cyclically.
 		void update_auxiliary_assignments();
+
+		/// @brief Checks the assignments again after an object pool was loaded or updated (ISO 11783-6 J.5)
+		void on_auxiliary_objects_changed();
+
+		/// @brief Called when the operator has to know that an assignment was removed or failed (ISO 11783-6 J.5 7.II, J.7.5, J.7.6, J.7.11)
+		/// @param[in] problem What happened
+		/// @param[in] function The function, null if the problem is only of the input
+		/// @param[in] input The input, null if there is none
+		virtual void on_auxiliary_problem(AuxiliaryProblem problem, const AuxiliaryObjectReference &function, const AuxiliaryObjectReference &input);
+
+		/// @brief Called when an assignment or its state changed
+		virtual void on_auxiliary_assignments_changed();
 		std::uint8_t next_transaction_byte(const std::shared_ptr<ControlFunction> &destination) const;
 		bool send_tracked_activation(const std::uint8_t *data, std::uint32_t length,
 		                             const std::shared_ptr<ControlFunction> &destination,
@@ -1055,29 +1105,64 @@ namespace isobus
 		std::uint16_t activeWorkingSetDataMaskObjectID = NULL_OBJECT_ID; ///< The object ID of the active working set's data mask
 		std::uint16_t activeWorkingSetSoftkeyMaskObjectID = NULL_OBJECT_ID; ///< The object ID of the active working set's soft key mask
 		std::uint8_t activeWorkingSetMasterAddress = NULL_CAN_ADDRESS; ///< The address of the active working set's master
-		std::map<std::uint64_t, std::vector<PreferredAuxiliaryAssignment>> preferredAuxiliaryAssignments;
-		enum class AuxiliaryAssignmentState
+		/// @brief What an auxiliary function has to have assigned and what was commanded (ISO 11783-6 J.5, J.7.5)
+		struct AuxiliaryFunctionRecord
 		{
-			PendingEnable,
-			WaitingEnableResponse,
-			PendingAssignment,
-			WaitingAssignmentResponse,
-			Active,
-			PendingRemoval,
-			WaitingRemovalResponse,
-			PendingDisable,
-			WaitingDisableResponse,
-			Failed
+			AuxiliaryObjectReference preferred; ///< Its input in the last preferred assignment
+			AuxiliaryObjectReference requested; ///< What it has to have
+			AuxiliaryObjectReference assigned; ///< What its working set accepted
+			AuxiliaryObjectReference sent; ///< What the last command said
+			AuxiliaryProblem problem = AuxiliaryProblem::None; ///< What happened to the last request
+			std::uint32_t sequence = 0; ///< The older request stays when two of them are in conflict
+			std::uint32_t timestamp_ms = 0; ///< When the last command was sent
+			std::uint8_t attempts = 0; ///< How many times it was sent
+			bool storeAsPreferred = false; ///< The operator made the request
+			bool known = false; ///< The working set answered the last command
+			bool pending = false; ///< A command is due
+			bool waiting = false; ///< The last command has no answer yet
+			bool changed = false; ///< The request changed while it waited
 		};
-		struct ManagedAuxiliaryAssignment
+
+		/// @brief What was commanded to an auxiliary input (ISO 11783-6 J.7.11)
+		struct AuxiliaryInputRecord
 		{
-			PreferredAuxiliaryAssignment assignment;
-			std::uint64_t functionWorkingSetName = 0;
-			AuxiliaryAssignmentState state = AuxiliaryAssignmentState::PendingEnable;
-			std::uint8_t attempts = 0;
-			std::uint32_t lastCommandTimestampMs = 0;
+			enum class State : std::uint8_t
+			{
+				Unknown,
+				Disabled,
+				Enabled
+			};
+			State state = State::Unknown; ///< What the unit accepted
+			std::uint32_t timestamp_ms = 0; ///< When the last command was sent
+			std::uint8_t attempts = 0; ///< How many times it was sent
+			bool sentEnable = false; ///< What the last command said
+			bool waiting = false; ///< The last command has no answer yet
 		};
-		std::vector<ManagedAuxiliaryAssignment> managedAuxiliaryAssignments;
+
+		std::shared_ptr<VirtualTerminalServerManagedWorkingSet> get_auxiliary_working_set(std::uint64_t workingSetName) const;
+		std::shared_ptr<VTObject> get_auxiliary_object(const AuxiliaryObjectReference &reference, VirtualTerminalObjectType type) const;
+		bool get_is_auxiliary_input_unit_alive(std::uint64_t workingSetName) const;
+		AuxiliaryProblem get_auxiliary_conflict(const AuxiliaryObjectReference &function, const AuxiliaryObjectReference &preferred, const AuxiliaryObjectReference &input, const std::vector<AuxiliaryObjectReference> &otherFunctions) const;
+		void process_auxiliary_input_maintenance(const CANMessage &message);
+		void process_preferred_auxiliary_assignment(const CANMessage &message, const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet);
+		void process_auxiliary_assignment_response(const std::vector<std::uint8_t> &data, std::uint64_t workingSetName);
+		void process_auxiliary_input_enable_response(const std::vector<std::uint8_t> &data, std::uint64_t workingSetName);
+		void request_auxiliary_input(AuxiliaryFunctionRecord &record, const AuxiliaryObjectReference &input, bool storeAsPreferred, bool repeat);
+		void reject_auxiliary_request(const AuxiliaryObjectReference &function, AuxiliaryFunctionRecord &record, AuxiliaryProblem problem);
+		void run_auxiliary_assignment_process();
+		void lose_auxiliary_input_unit(std::uint64_t workingSetName);
+		void fail_auxiliary_input(const AuxiliaryObjectReference &input, AuxiliaryInputRecord &record, AuxiliaryProblem problem);
+		void fail_auxiliary_function(const AuxiliaryObjectReference &function, AuxiliaryFunctionRecord &record, AuxiliaryProblem problem);
+		void send_auxiliary_input_commands();
+		void send_auxiliary_function_commands();
+
+		std::map<AuxiliaryObjectReference, AuxiliaryFunctionRecord> auxiliaryFunctions; ///< The functions of the working sets that sent their preferred assignment
+		std::map<AuxiliaryObjectReference, AuxiliaryInputRecord> auxiliaryInputs; ///< The inputs of the units that were ready
+		std::set<std::uint64_t> auxiliaryPreferredReceived; ///< The working sets that sent a valid preferred assignment (J.6 1)
+		std::uint32_t auxiliarySequence = 0; ///< The order of the requests
+		std::uint32_t auxiliaryUpdateTimestamp_ms = 0; ///< The last cyclic update
+		std::uint32_t auxiliaryWatchTimestamp_ms = 0; ///< Since when the input units are watched without interruptions
+		bool auxiliaryAssignmentsChanged = false; ///< There is a change to announce
 		mutable std::map<std::uint64_t, std::uint8_t> transactionNumbers;
 		struct PendingActivation { std::vector<std::uint8_t> data; std::shared_ptr<ControlFunction> destination; std::uint8_t tanIndex = 0xFF; std::uint8_t attempts = 1; std::uint32_t timestamp = 0; };
 		mutable std::vector<PendingActivation> pendingActivations;

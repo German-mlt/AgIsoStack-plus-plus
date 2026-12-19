@@ -53,6 +53,7 @@ set(ISOBUS_SRC
 if(NOT CAN_STACK_DISABLE_THREADS)
   list(APPEND ISOBUS_SRC "isobus_virtual_terminal_server.cpp"
        "isobus_virtual_terminal_working_set_base.cpp"
+       "isobus_virtual_terminal_server_auxiliary.cpp"
        "isobus_virtual_terminal_server_managed_working_set.cpp"
        "isobus_virtual_terminal_object_pool_export.cpp")
 endif()
@@ -113,6 +114,7 @@ if(NOT CAN_STACK_DISABLE_THREADS)
     APPEND
     ISOBUS_INCLUDE
     "isobus_virtual_terminal_base.hpp"
+    "isobus_virtual_terminal_auxiliary.hpp"
     "isobus_virtual_terminal_server.hpp"
     "isobus_virtual_terminal_working_set_base.hpp"
     "isobus_virtual_terminal_server_managed_working_set.hpp")
