@@ -217,6 +217,12 @@ namespace isobus
 		ourModelIdentificationCode = modelIdentificationCode;
 	}
 
+	bool VirtualTerminalClient::get_is_vt_parsing_our_pool() const
+	{
+		return (0 != (busyCodesBitfield & BUSY_PARSING)) &&
+		  ((StateMachineState::WaitForEndOfObjectPoolResponse == state) || (StateMachineState::WaitForLoadVersionResponse == state));
+	}
+
 	bool VirtualTerminalClient::get_auxiliary_input_learn_mode_enabled() const
 	{
 		return 0x40 == (busyCodesBitfield & 0x40);
@@ -1516,9 +1522,9 @@ namespace isobus
 
 				case StateMachineState::WaitForLoadVersionResponse:
 				{
-					if (SystemTiming::time_expired_ms(stateMachineTimestamp_ms, VT_STATUS_TIMEOUT_MS))
+					if (get_is_pool_response_overdue())
 					{
-						set_state(StateMachineState::Failed);
+						retry_or_fail(StateMachineState::SendLoadVersion);
 						LOG_ERROR("[VT]: Load Version Response Timeout");
 					}
 				}
@@ -1528,8 +1534,9 @@ namespace isobus
 				{
 					if (SystemTiming::time_expired_ms(stateMachineTimestamp_ms, VT_STATUS_TIMEOUT_MS))
 					{
-						set_state(StateMachineState::Failed);
-						LOG_ERROR("[VT]: Send Store Version Timeout");
+						// The pool is loaded and valid: the copy is for the next connection.
+						set_state(StateMachineState::Connected);
+						LOG_WARNING("[VT]: Send Store Version Timeout");
 					}
 					else
 					{
@@ -1560,10 +1567,10 @@ namespace isobus
 
 				case StateMachineState::WaitForStoreVersionResponse:
 				{
-					if (SystemTiming::time_expired_ms(stateMachineTimestamp_ms, VT_STATUS_TIMEOUT_MS))
+					if (get_is_pool_response_overdue())
 					{
-						set_state(StateMachineState::Failed);
-						LOG_ERROR("[VT]: Store Version Response Timeout");
+						set_state(StateMachineState::Connected);
+						LOG_WARNING("[VT]: Store Version Response Timeout");
 					}
 				}
 				break;
@@ -1666,9 +1673,9 @@ namespace isobus
 
 				case StateMachineState::WaitForEndOfObjectPoolResponse:
 				{
-					if (SystemTiming::time_expired_ms(stateMachineTimestamp_ms, VT_STATUS_TIMEOUT_MS))
+					if (get_is_pool_response_overdue())
 					{
-						set_state(StateMachineState::Failed);
+						retry_or_fail(StateMachineState::SendEndOfObjectPool);
 						LOG_ERROR("[VT]: Get End of Object Pool Response Timeout");
 					}
 				}
@@ -2117,12 +2124,19 @@ namespace isobus
 	{
 		stateMachineTimestamp_ms = SystemTiming::get_timestamp_ms();
 
+		statusMessagesNotBusy = 0;
+
 		if (value != state)
 		{
 			firstTimeInState = true;
 		}
 
 		state = value;
+
+		if ((StateMachineState::Disconnected == value) || (StateMachineState::UploadObjectPool == value) || (StateMachineState::Connected == value))
+		{
+			poolRetries = 0;
+		}
 
 		if (StateMachineState::Disconnected == value)
 		{
@@ -2131,6 +2145,27 @@ namespace isobus
 			{
 				pool.uploaded = false;
 			}
+		}
+	}
+
+	bool VirtualTerminalClient::get_is_pool_response_overdue() const
+	{
+		return SystemTiming::time_expired_ms(stateMachineTimestamp_ms, VT_STATUS_TIMEOUT_MS) &&
+		  ((statusMessagesNotBusy >= STATUS_MESSAGES_TO_WAIT) || SystemTiming::time_expired_ms(lastVTStatusTimestamp_ms, VT_STATUS_TIMEOUT_MS));
+	}
+
+	void VirtualTerminalClient::retry_or_fail(StateMachineState sendState)
+	{
+		constexpr std::uint8_t MAX_POOL_RETRIES = 3;
+
+		if ((poolRetries < MAX_POOL_RETRIES) && !SystemTiming::time_expired_ms(lastVTStatusTimestamp_ms, VT_STATUS_TIMEOUT_MS))
+		{
+			poolRetries++;
+			set_state(sendState);
+		}
+		else
+		{
+			set_state(StateMachineState::Failed);
 		}
 	}
 
@@ -2386,7 +2421,7 @@ namespace isobus
 								0xFF,
 							};
 
-							if (parentVT->is_vt_version_supported(VTVersion::Version4))
+							if (parentVT->is_vt_version_supported(VTVersion::Version5))
 							{
 								buffer[4] = (objectOpenForInput ? 0x01 : 0x00);
 							}
@@ -2795,6 +2830,14 @@ namespace isobus
 							parentVT->activeWorkingSetDataMaskObjectID = message.get_uint16_at(2);
 							parentVT->activeWorkingSetSoftKeyMaskObjectID = message.get_uint16_at(4);
 							parentVT->busyCodesBitfield = message.get_uint8_at(6);
+							if (parentVT->busyCodesBitfield & (StateMachineState::WaitForStoreVersionResponse == parentVT->state ? BUSY_SAVING : BUSY_PARSING))
+							{
+								parentVT->statusMessagesNotBusy = 0;
+							}
+							else if (parentVT->statusMessagesNotBusy < STATUS_MESSAGES_TO_WAIT)
+							{
+								parentVT->statusMessagesNotBusy++;
+							}
 							parentVT->currentCommandFunctionCode = message.get_uint8_at(7);
 						}
 						break;
@@ -3025,18 +3068,20 @@ namespace isobus
 								else
 								{
 									// At least one error is set
-									if (message.get_bool_at(5, 0))
+									if (message.get_bool_at(5, 1))
 									{
 										LOG_WARNING("[VT]: Store Versions Response error: Version label is not correct.");
 									}
-									if (message.get_bool_at(5, 1))
+									if (message.get_bool_at(5, 2))
 									{
 										LOG_WARNING("[VT]: Store Versions Response error: Insufficient memory.");
 									}
-									if (message.get_bool_at(5, 2))
+									if (message.get_bool_at(5, 3))
 									{
 										LOG_WARNING("[VT]: Store Versions Response error: Any other error.");
 									}
+									// The pool is loaded and valid: the copy is for the next connection.
+									parentVT->set_state(StateMachineState::Connected);
 								}
 							}
 							else
@@ -3178,6 +3223,10 @@ namespace isobus
 						{
 							std::uint8_t unsupportedFunction = message.get_uint8_at(0);
 							LOG_WARNING("[VT]: Server sent function '%hu' which we do not support", unsupportedFunction);
+							if (nullptr == message.get_destination_control_function())
+							{
+								break; // Global messages are ignored, never answered
+							}
 							std::array<std::uint8_t, CAN_DATA_LENGTH> buffer{
 								static_cast<std::uint8_t>(Function::UnsupportedVTFunctionMessage),
 								unsupportedFunction,

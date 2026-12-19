@@ -585,6 +585,11 @@ namespace isobus
 		/// @param[in] modelIdentificationCode The model identification code
 		void set_auxiliary_input_model_identification_code(std::uint16_t modelIdentificationCode);
 
+		/// @brief Returns if the VT says it is still parsing the pool we uploaded or asked it to load
+		/// @details There is no time limit for that: the VT can take a long time to parse a pool (ISO 11783-6 C.2.2 c, E.6)
+		/// @returns true while we wait for the pool and the VT Status has the parsing bit set
+		bool get_is_vt_parsing_our_pool() const;
+
 		/// @brief Get whether the VT has enabled the learn mode for the auxiliary input
 		/// @returns true if the VT has enabled the learn mode for the auxiliary input
 		bool get_auxiliary_input_learn_mode_enabled() const;
@@ -1475,6 +1480,14 @@ namespace isobus
 		/// @returns true if the status message was sent
 		bool update_auxiliary_input_status(std::uint16_t objectID);
 
+		/// @brief Returns if a response about the pool (end of object pool, load or store version) will not come
+		/// @returns true if the VT status says the VT is not working on it, or the VT is not there
+		bool get_is_pool_response_overdue() const;
+
+		/// @brief The VT did not receive the message: sends it again, up to three times, or fails
+		/// @param[in] sendState The state that sends the message
+		void retry_or_fail(StateMachineState sendState);
+
 		/// @brief Sets the state machine state and updates the associated timestamp
 		/// @param[in] value The new state for the state machine
 		void set_state(StateMachineState value);
@@ -1610,6 +1623,9 @@ namespace isobus
 		static void print_objectpool_error(std::uint8_t errorCodes, std::uint8_t objectPoolErrorCodes);
 
 		static constexpr std::uint32_t VT_STATUS_TIMEOUT_MS = 3000; ///< The max allowable time between VT status messages before its considered offline
+		static constexpr std::uint8_t STATUS_MESSAGES_TO_WAIT = 3; ///< VT status messages in a row without the busy bit before a pool response is given up (C.2.2 c, E.6)
+		static constexpr std::uint8_t BUSY_SAVING = 0x02; ///< VT busy code: saving data to non-volatile memory
+		static constexpr std::uint8_t BUSY_PARSING = 0x10; ///< VT busy code: parsing an object pool
 		static constexpr std::uint32_t WORKING_SET_MAINTENANCE_TIMEOUT_MS = 1000; ///< The delay between working set maintenance messages
 		static constexpr std::uint32_t AUXILIARY_MAINTENANCE_TIMEOUT_MS = 100; ///< The delay between auxiliary maintenance messages
 
@@ -1624,6 +1640,8 @@ namespace isobus
 		std::uint16_t activeWorkingSetSoftKeyMaskObjectID = NULL_OBJECT_ID; ///< The active working set's softkey mask object ID
 		std::uint8_t activeWorkingSetMasterAddress = NULL_CAN_ADDRESS; ///< The active working set master address
 		std::uint8_t busyCodesBitfield = 0; ///< The VT server's busy codes
+		std::uint8_t statusMessagesNotBusy = 0; ///< VT status messages in a row, in the current state, without the busy bit we wait for
+		std::uint8_t poolRetries = 0; ///< Times the end of object pool or load version message was repeated in this connection
 		std::uint8_t currentCommandFunctionCode = 0; ///< The VT server's current command function code
 
 		std::uint8_t connectedVTVersion = 0; ///< The VT server's supported max version
